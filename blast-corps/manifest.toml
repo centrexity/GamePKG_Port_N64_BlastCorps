@@ -1,0 +1,29 @@
+title = "N64 - Blast Corps"
+description = "100% accurate, 100% Rust native port of Blast Corps (USA) (Rev 1) to GamePKG. Demolish buildings, clear routes and rescue survivors across 60 levels with 20 vehicles. Your ROM stays on your drive; no original game data is included in this package."
+author = "SirDorksAlot"
+homepage = "https://github.com/SirDorksAlot/blast"
+genres = ["Action", "Driving"]
+engine_version = ">=0.1.38, <0.2.0"
+format_version = 1
+id = "com.sirdorksalot.blastcorps"
+version = "0.1.0"
+entry_world = "game"
+update_url = "https://github.com/centrexity/GamePKG_Ports/releases/latest/download/blastcorps.gamepkg"
+lockfile_sha256 = "068354babba3e1b78c8ad185a808c2872a2378e2585f87ccf00861bb6c791932"
+shader_profile = "slang"
+native_services = true
+native_service_entry = "game_tick"
+
+[[roms]]
+id = "blastcorps_usa"
+title = "Your Blast Corps (USA) (Rev 1) ROM"
+
+[limits]
+recommended_memory_bytes = 134217728
+hard_memory_bytes = 268435456
+
+[permissions]
+input = true
+audio = true
+save = true
+network = "none"
