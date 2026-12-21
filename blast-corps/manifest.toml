@@ -7,7 +7,7 @@ format_version = 1
 id = "com.sirdorksalot.blastcorps"
 version = "0.2.0"
 update_url = "https://github.com/centrexity/GamePKG_Ports/releases/latest/download/blastcorps.gamepkg"
-lockfile_sha256 = "15c8af1e61315915b78fbbc79a542f0514ed480c1a4fc7bbe7b22067faeb5c20"
+lockfile_sha256 = "068354babba3e1b78c8ad185a808c2872a2378e2585f87ccf00861bb6c791932"
 shader_profile = "slang"
 requires_rom = true
 
