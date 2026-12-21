@@ -1,34 +1,69 @@
-# N64 — BlastCorps
+# N64 — Blast Corps (GamePKG Native Port)
 
-GamePKG port maintained by Centrexity. Package recipe: [blast-corps/](blast-corps/).
-Package ID: `com.sirdorksalot.blastcorps`. Credits, upstream attribution and licenses remain
-in the package and integration directories.
+100% Rust statically compiled native port of **Blast Corps (USA) (Rev 1)** for **GamePKG 0.4.x**.
 
-This repository begins with an exact copy of the selected public source from
-[GamePKG_Ports at 3ee08c444664](https://github.com/centrexity/GamePKG_Ports/tree/3ee08c4446646c2242edde7bab3368a7eb444f6b/blast-corps).
-Earlier history remains in that repository. `migration.json` records the source
-revision and hashes of the imported files. The existing package layout is kept
-so relative paths and game initialization are unchanged.
+- **Package recipe**: [blast-corps/](blast-corps/)
+- **Package ID**: `com.sirdorksalot.blastcorps`
+- **Author**: SirDorksAlot
+- **Zero Cargo dependencies, zero `unsafe`, zero C, zero runtime emulation**: all three VR4300 MIPS III game segments (`init`, `hd_front_end`, `hd_code` — 28,264 basic blocks / 201,461 instructions) are statically compiled ahead of time into pure Rust (`blast-corps/source/src/recomp/`), paired with a pure-Rust N64 hardware runtime, Fast3D 2.0D HLE RSP, hi-res (1x–4x) RDP rasterizer, and `aspMain` ABI1 HLE audio synthesizer built exclusively on GamePKG's audited `game_main` native services SDK.
+- **Cross-architecture SIMD**: uses GamePKG compile-time SIMD (`simd_f32x4_*`, `simd_f32x8_*`, `simd_u32x4_*`, `simd_u32x8_*`) across RSP geometry transforms, audio mixing, VI framebuffer extraction, and SHA-1 verification, lowering natively to AVX2 / SSE2 / NEON / scalar under `gamepkg build --optimized`.
+- **No original game data included**: players supply their own **Blast Corps (U) (V1.1) [!].z64** (`.z64`, `.v64`, `.n64`, or `.zip`, SHA-1 `483f7161aea39de8b45c9fbc70a2c3883c4dea8c`).
+- **No GamePKG modifications required**: runs directly on stock GamePKG 0.4.2+.
 
-## Build and services
+## Controls & Hotkeys
 
-Use the GamePKG app to verify, build and launch signed packages. Maintainers can
-pack `blast-corps/` with `gamepkg pack blast-corps --key /path/to/creator.key -o /tmp/blast-corps.gamepkg`.
-Use the established publisher key identified in `creator-identity.json` for
-updates; do not generate a replacement identity for releases.
+### Port Hotkeys
+| Shortcut | Action |
+|---|---|
+| `` ` `` (Backtick) | Toggle live stats overlay (FPS, frame time, triangles, resolution, audio rate; persisted) |
+| `Alt + Enter` | Toggle fullscreen (suppresses N64 Start while Alt is held) |
+| `Alt + F4` | Clean immediate exit (flushes EEPROM & Controller Pak saves) |
 
-Game crates remain dependency-free. System access belongs to the audited
-[GamePKG service SDK](https://github.com/centrexity/GamePKG/blob/main/docs/PORT_SERVICES.md).
-Port-specific migration inputs, where present, remain under
-`host-integration/engines/blast-corps/`; they are not a separate trusted engine or
-a completed migration. Existing native-service and gameplay limitations remain.
-A repository split does not establish native build or gameplay qualification.
+### Keyboard & Controller (Gamepad 0)
+| N64 Control | Keyboard | Controller (Gamepad 0) |
+|---|---|---|
+| Analog Stick | Arrow Keys / `W A S D` | Left Analog Stick (proportional) |
+| A | `Z` / `Space` | A (South) |
+| B | `X` / `Shift` | B (East) / X (West) |
+| Z | `C` / `F` / `Ctrl` | Y (North) / Left Trigger / Right Trigger |
+| Start | `Enter` (without Alt) | Start |
+| L / R | `Q` or `[` / `E` or `]` | LB / RB |
+| C-Buttons | `I` / `K` / `J` / `L` | Right Analog Stick |
+| D-Pad | Numpad `8` / `2` / `4` / `6` | D-Pad |
 
-## Catalog and releases
+## Launch Options & Window Scaling
 
-The shared catalog and historical releases remain in
-[GamePKG_Ports](https://github.com/centrexity/GamePKG_Ports). Existing manifest
-update URLs and package versions are preserved until a separately authorized
-release migration supplies real replacement assets. No release is created by
-this split. Supply any required original game data yourself; ROMs, private
-verification data, saves and credentials are not included in this import.
+Configured via `[launch_options]` in `blast-corps/manifest.toml` and GamePKG CLI flags:
+- `--render-scale 1..4` (default: `2` = 2x internal resolution `640x480`; supports up to 4x `1280x960`)
+- `--fullscreen` / `--windowed`
+- `--aspect-ratio 4:3` (default) or `16:9`
+- `--antialiasing off|fxaa|smaa`
+
+The window is independently resizable and scales cleanly from the internal render while preserving aspect ratio.
+
+## Build, Verify & Run with GamePKG
+
+```powershell
+# Pack with a creator signing key (use the key matching creator-identity.json for releases)
+gamepkg pack blast-corps -o blastcorps.gamepkg --key <creator.key>
+gamepkg verify blastcorps.gamepkg
+gamepkg install blastcorps.gamepkg --trust-creator
+gamepkg build com.sirdorksalot.blastcorps --optimized
+gamepkg run com.sirdorksalot.blastcorps --rom "Blast Corps (U) (V1.1) [!].zip" --render-scale 2
+```
+
+## Offline Dev Verification & Tests
+
+```powershell
+# Run unit & integration test suite (ROM normalization, SHA-1, hotkeys, gamepad, window scaling, overlay, live ROM boot)
+cargo test --manifest-path dev/Cargo.toml --release
+
+# Regenerate static VR4300 Rust modules from local Blast Corps (U) (V1.1) ROM
+rustc -O dev/src/bin/recompiler.rs -o dev/target/recompiler.exe
+./dev/target/recompiler.exe ".local/rom/Blast Corps (U) (V1.1) [!].z64" "blast-corps/source/src/recomp"
+```
+
+## Repository Notes
+
+- Keep supplied ROMs (`.local/rom/`), private keys, and `.gamepkg` artifacts out of Git.
+- `creator-identity.json` and `migration.json` record publisher identity and repository provenance.

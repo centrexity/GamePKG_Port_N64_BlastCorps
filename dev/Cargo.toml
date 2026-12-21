@@ -1,0 +1,21 @@
+[package]
+name = "blastcorps-dev"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "blastcorps_dev"
+path = "src/lib.rs"
+
+[[bin]]
+name = "recompiler"
+path = "src/bin/recompiler.rs"
+
+[[bin]]
+name = "blast-dev"
+path = "src/bin/blast_dev.rs"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16

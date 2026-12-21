@@ -1,242 +1,277 @@
-//! Input mapping: N64 controller -> GamePKG host input.
-//!
-//! The decomp reads one `OSContPad` per frame
-//! (`controller.c`: `osContStartReadData` / `osContGetReadData`)
-//! and derives edge-detected `g_*ButtonPressed` globals. The port
-//! reads the host `gamepad(0)` instead (buttons `u32`, sticks
-//! `i16`, triggers `u16` — see `engines/native-services/client.rs`)
-//! and the host keyboard surface, and derives the same edges here.
-//!
-//! Host button-bit layout (from `docs/DEVELOPING_GAMES.md` face
-//! mapping by position; bit positions are the port's own stable
-//! contract for the `game_tick` input mask):
-//! bit 0 A (east), 1 B (south), 2 X (north), 3 Y (west),
-//! bit 4 L, 5 R, 6 Start, 7 Select,
-//! bit 8 D-pad up, 9 down, 10 left, 11 right,
-//! bit 12 stick up, 13 down, 14 left, 15 right.
-//! Bit 31 is the stats-overlay toggle (backtick on the keyboard;
-//! there is no host stats-overlay API).
+// Keyboard (USB HID) and Controller (Gamepad 0) input for Blast Corps (N64)
+// on GamePKG 0.4.x native services.
+//
+// Hotkeys:
+//   ` (backtick, HID 0x35) -> toggle live stats overlay
+//   Alt + Enter            -> toggle fullscreen (N64 Start suppressed while Alt held)
+//   Alt + F4               -> clean immediate exit (flushes EEPROM & Controller Pak)
+//
+// N64 Controller Mapping (Keyboard + Gamepad 0):
+//   Analog Stick : Arrow keys / WASD / Gamepad Left Stick
+//   A            : Z / Space / Gamepad A (South)
+//   B            : X / Left Shift / Gamepad B (East) or X (West)
+//   Z            : C / Left Ctrl / F / Gamepad Y (North), LT, or RT
+//   Start        : Enter (without Alt) / Gamepad Start
+//   L            : Q / [ / Gamepad LB
+//   R            : E / ] / Gamepad RB
+//   C-Up/Dn/L/R  : I / K / J / L / Gamepad Right Stick
+//   D-Pad        : Numpad 8/2/4/6 / Gamepad D-Pad
+// 100% pure Rust, zero crates, zero unsafe, zero derives.
 
-pub const BUTTON_A: u32 = 1 << 0;
-pub const BUTTON_B: u32 = 1 << 1;
-pub const BUTTON_X: u32 = 1 << 2;
-pub const BUTTON_Y: u32 = 1 << 3;
-pub const BUTTON_L: u32 = 1 << 4;
-pub const BUTTON_R: u32 = 1 << 5;
-pub const BUTTON_START: u32 = 1 << 6;
-pub const BUTTON_SELECT: u32 = 1 << 7;
-pub const BUTTON_DUP: u32 = 1 << 8;
-pub const BUTTON_DDOWN: u32 = 1 << 9;
-pub const BUTTON_DLEFT: u32 = 1 << 10;
-pub const BUTTON_DRIGHT: u32 = 1 << 11;
-pub const BUTTON_SUP: u32 = 1 << 12;
-pub const BUTTON_SDOWN: u32 = 1 << 13;
-pub const BUTTON_SLEFT: u32 = 1 << 14;
-pub const BUTTON_SRIGHT: u32 = 1 << 15;
-pub const BUTTON_STATS: u32 = 1 << 31;
+use crate::gamepkg;
+use crate::n64::N64Pad;
 
-/// N64 stick deadzone, in host i16 units. The decomp treats small
-/// stick deflections as zero; the exact threshold is grounded when
-/// `controller.c`'s stick processing is ported (Phase 3).
-pub const STICK_DEADZONE: i16 = 8000;
+// N64 Joybus button bits (16-bit big-endian word: hi byte then lo byte)
+pub const N64_A: u16 = 1 << 15;
+pub const N64_B: u16 = 1 << 14;
+pub const N64_Z: u16 = 1 << 13;
+pub const N64_START: u16 = 1 << 12;
+pub const N64_DUP: u16 = 1 << 11;
+pub const N64_DDOWN: u16 = 1 << 10;
+pub const N64_DLEFT: u16 = 1 << 9;
+pub const N64_DRIGHT: u16 = 1 << 8;
+pub const N64_L: u16 = 1 << 5;
+pub const N64_R: u16 = 1 << 4;
+pub const N64_CUP: u16 = 1 << 3;
+pub const N64_CDOWN: u16 = 1 << 2;
+pub const N64_CLEFT: u16 = 1 << 1;
+pub const N64_CRIGHT: u16 = 1 << 0;
 
-/// One frame of pad state, with edge detection matching the decomp's
-/// `g_*ButtonPressed` globals.
-pub struct PadState {
-    pub held: u32,
-    pub pressed: u32,
-    pub stick_x: i16,
-    pub stick_y: i16,
+// USB HID Keyboard Usage IDs
+pub const HID_A: u32 = 0x04;
+pub const HID_C: u32 = 0x06;
+pub const HID_D: u32 = 0x07;
+pub const HID_E: u32 = 0x08;
+pub const HID_F: u32 = 0x09;
+pub const HID_I: u32 = 0x0C;
+pub const HID_J: u32 = 0x0D;
+pub const HID_K: u32 = 0x0E;
+pub const HID_L: u32 = 0x0F;
+pub const HID_Q: u32 = 0x14;
+pub const HID_S: u32 = 0x16;
+pub const HID_W: u32 = 0x1A;
+pub const HID_X: u32 = 0x1B;
+pub const HID_Z: u32 = 0x1D;
+
+pub const HID_ENTER: u32 = 0x28;
+pub const HID_SPACE: u32 = 0x2C;
+pub const HID_LBRACKET: u32 = 0x2F;
+pub const HID_RBRACKET: u32 = 0x30;
+pub const HID_BACKQUOTE: u32 = 0x35;
+pub const HID_F4: u32 = 0x3D;
+
+pub const HID_RIGHT: u32 = 0x4F;
+pub const HID_LEFT: u32 = 0x50;
+pub const HID_DOWN: u32 = 0x51;
+pub const HID_UP: u32 = 0x52;
+pub const HID_KP_ENTER: u32 = 0x58;
+pub const HID_KP_2: u32 = 0x5A;
+pub const HID_KP_4: u32 = 0x5C;
+pub const HID_KP_6: u32 = 0x5E;
+pub const HID_KP_8: u32 = 0x60;
+
+pub const HID_LEFT_CTRL: u32 = 0xE0;
+pub const HID_LEFT_SHIFT: u32 = 0xE1;
+pub const HID_LEFT_ALT: u32 = 0xE2;
+pub const HID_RIGHT_CTRL: u32 = 0xE4;
+pub const HID_RIGHT_SHIFT: u32 = 0xE5;
+pub const HID_RIGHT_ALT: u32 = 0xE6;
+
+pub const STICK_DEADZONE: i16 = 7500;
+pub const RIGHT_STICK_THRESH: i16 = 12000;
+pub const TRIGGER_THRESH: u16 = 8000;
+
+pub struct InputState {
+    pub keys: [bool; 512],
+    pub left_alt: bool,
+    pub right_alt: bool,
 }
 
-// Manual trait impls: the GamePKG source scanner rejects
-// derive attributes, so these replace the derived impls.
-impl Clone for PadState {
-    fn clone(&self) -> Self {
-        Self {
-            held: self.held.clone(),
-            pressed: self.pressed.clone(),
-            stick_x: self.stick_x.clone(),
-            stick_y: self.stick_y.clone(),
-        }
-    }
-}
-impl Copy for PadState {}
-impl core::fmt::Debug for PadState {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PadState")
-            .field("held", &self.held)
-            .field("pressed", &self.pressed)
-            .field("stick_x", &self.stick_x)
-            .field("stick_y", &self.stick_y)
-            .finish()
-    }
-}
-impl PartialEq for PadState {
-    fn eq(&self, other: &Self) -> bool {
-        self.held == other.held && self.pressed == other.pressed && self.stick_x == other.stick_x && self.stick_y == other.stick_y
-    }
-}
-impl Eq for PadState {}
-impl Default for PadState {
-    fn default() -> Self {
-        Self {
-            held: Default::default(),
-            pressed: Default::default(),
-            stick_x: Default::default(),
-            stick_y: Default::default(),
-        }
-    }
+pub struct InputSample {
+    pub pad: N64Pad,
+    pub toggle_stats: bool,
+    pub toggle_fullscreen: bool,
+    pub quit_now: bool,
 }
 
-impl PadState {
-    pub fn new() -> PadState {
-        PadState {
-            held: 0,
-            pressed: 0,
-            stick_x: 0,
-            stick_y: 0,
-        }
-    }
-
-    /// Build from a host `game_tick` input mask. The previous mask
-    /// is not available in the stateless host call, so `pressed`
-    /// mirrors `held` here; the dev launcher / engine keeps a
-    /// `PadState` across frames and uses `update` for real edges.
-    pub fn from_host_mask(mask: u32) -> PadState {
-        PadState {
-            held: mask,
-            pressed: mask,
-            stick_x: 0,
-            stick_y: 0,
+impl InputState {
+    pub const fn new() -> InputState {
+        InputState {
+            keys: [false; 512],
+            left_alt: false,
+            right_alt: false,
         }
     }
 
-    /// Advance one frame from a new host gamepad reading. Applies
-    /// the stick deadzone and computes pressed edges against the
-    /// previous frame.
-    pub fn update(&mut self, held: u32, stick_x: i16, stick_y: i16) {
-        self.pressed = held & !self.held;
-        self.held = held;
-        self.stick_x = deadzone(stick_x);
-        self.stick_y = deadzone(stick_y);
+    pub fn alt_held(&self) -> bool {
+        self.left_alt || self.right_alt
     }
 
-    pub fn is_held(&self, button: u32) -> bool {
-        self.held & button != 0
+    pub fn clear_all(&mut self) {
+        let mut i = 0usize;
+        while i < 512 {
+            self.keys[i] = false;
+            i += 1;
+        }
+        self.left_alt = false;
+        self.right_alt = false;
     }
 
-    pub fn pressed(&self, button: u32) -> bool {
-        self.pressed & button != 0
+    pub fn sample(&mut self) -> InputSample {
+        let mut toggle_stats = false;
+        let mut toggle_fullscreen = false;
+        let mut quit_now = false;
+
+        if let Ok(events) = gamepkg::input_events() {
+            let mut i = 0usize;
+            while i < events.len() {
+                let ev = events[i];
+                if ev.kind == 0 {
+                    self.clear_all();
+                } else if ev.kind == 1 || ev.kind == 2 {
+                    let down = ev.kind == 1;
+                    if ev.code == HID_LEFT_ALT {
+                        self.left_alt = down;
+                    } else if ev.code == HID_RIGHT_ALT {
+                        self.right_alt = down;
+                    }
+                    if down {
+                        if ev.code == HID_BACKQUOTE {
+                            toggle_stats = true;
+                        } else if ev.code == HID_F4 && self.alt_held() {
+                            quit_now = true;
+                        } else if (ev.code == HID_ENTER || ev.code == HID_KP_ENTER)
+                            && self.alt_held()
+                        {
+                            toggle_fullscreen = true;
+                        } else if (ev.code as usize) < 512 {
+                            self.keys[ev.code as usize] = true;
+                        }
+                    } else if (ev.code as usize) < 512 {
+                        self.keys[ev.code as usize] = false;
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        let mut pad = self.keyboard_n64_pad();
+        if let Ok(gp) = gamepkg::gamepad(0) {
+            if gp.device != 0 {
+                merge_gamepad(&mut pad, &gp);
+            }
+        }
+
+        InputSample {
+            pad,
+            toggle_stats,
+            toggle_fullscreen,
+            quit_now,
+        }
     }
-}
 
-pub fn deadzone(value: i16) -> i16 {
-    if value > -STICK_DEADZONE && value < STICK_DEADZONE {
-        0
-    } else {
-        value
-    }
-}
+    pub fn keyboard_n64_pad(&self) -> N64Pad {
+        let mut buttons = 0u16;
+        let mut sx: i32 = 0;
+        let mut sy: i32 = 0;
 
-/// Keyboard mapping for the dev launcher / host keyboard surface.
-/// Arrows or WASD drive, Enter is Start, Space is A (accelerate /
-/// action), Shift is B (brake / reverse), Q/E are L/R, Escape is
-/// Select, backtick toggles the stats overlay.
-pub enum Key {
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    L,
-    R,
-    Start,
-    Select,
-    Stats,
-}
+        if self.keys[HID_LEFT as usize] || self.keys[HID_A as usize] {
+            sx -= 80;
+        }
+        if self.keys[HID_RIGHT as usize] || self.keys[HID_D as usize] {
+            sx += 80;
+        }
+        if self.keys[HID_UP as usize] || self.keys[HID_W as usize] {
+            sy += 80;
+        }
+        if self.keys[HID_DOWN as usize] || self.keys[HID_S as usize] {
+            sy -= 80;
+        }
 
-// Manual trait impls: the GamePKG source scanner rejects
-// derive attributes, so these replace the derived impls.
-impl Clone for Key {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Up => Self::Up,
-            Self::Down => Self::Down,
-            Self::Left => Self::Left,
-            Self::Right => Self::Right,
-            Self::A => Self::A,
-            Self::B => Self::B,
-            Self::L => Self::L,
-            Self::R => Self::R,
-            Self::Start => Self::Start,
-            Self::Select => Self::Select,
-            Self::Stats => Self::Stats,
+        if self.keys[HID_KP_8 as usize] { buttons |= N64_DUP; }
+        if self.keys[HID_KP_2 as usize] { buttons |= N64_DDOWN; }
+        if self.keys[HID_KP_4 as usize] { buttons |= N64_DLEFT; }
+        if self.keys[HID_KP_6 as usize] { buttons |= N64_DRIGHT; }
+
+        if self.keys[HID_Z as usize] || self.keys[HID_SPACE as usize] {
+            buttons |= N64_A;
+        }
+        if self.keys[HID_X as usize]
+            || self.keys[HID_LEFT_SHIFT as usize]
+            || self.keys[HID_RIGHT_SHIFT as usize]
+        {
+            buttons |= N64_B;
+        }
+        if self.keys[HID_C as usize]
+            || self.keys[HID_F as usize]
+            || self.keys[HID_LEFT_CTRL as usize]
+            || self.keys[HID_RIGHT_CTRL as usize]
+        {
+            buttons |= N64_Z;
+        }
+        if !self.alt_held()
+            && (self.keys[HID_ENTER as usize] || self.keys[HID_KP_ENTER as usize])
+        {
+            buttons |= N64_START;
+        }
+        if self.keys[HID_Q as usize] || self.keys[HID_LBRACKET as usize] {
+            buttons |= N64_L;
+        }
+        if self.keys[HID_E as usize] || self.keys[HID_RBRACKET as usize] {
+            buttons |= N64_R;
+        }
+        if self.keys[HID_I as usize] { buttons |= N64_CUP; }
+        if self.keys[HID_K as usize] { buttons |= N64_CDOWN; }
+        if self.keys[HID_J as usize] { buttons |= N64_CLEFT; }
+        if self.keys[HID_L as usize] { buttons |= N64_CRIGHT; }
+
+        N64Pad {
+            buttons,
+            stick_x: sx.max(-80).min(80) as i8,
+            stick_y: sy.max(-80).min(80) as i8,
         }
     }
 }
-impl Copy for Key {}
-impl core::fmt::Debug for Key {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Up => f.write_str("Up"),
-            Self::Down => f.write_str("Down"),
-            Self::Left => f.write_str("Left"),
-            Self::Right => f.write_str("Right"),
-            Self::A => f.write_str("A"),
-            Self::B => f.write_str("B"),
-            Self::L => f.write_str("L"),
-            Self::R => f.write_str("R"),
-            Self::Start => f.write_str("Start"),
-            Self::Select => f.write_str("Select"),
-            Self::Stats => f.write_str("Stats"),
-        }
-    }
-}
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Up, Self::Up) => true,
-            (Self::Down, Self::Down) => true,
-            (Self::Left, Self::Left) => true,
-            (Self::Right, Self::Right) => true,
-            (Self::A, Self::A) => true,
-            (Self::B, Self::B) => true,
-            (Self::L, Self::L) => true,
-            (Self::R, Self::R) => true,
-            (Self::Start, Self::Start) => true,
-            (Self::Select, Self::Select) => true,
-            (Self::Stats, Self::Stats) => true,
-            _ => false,
-        }
-    }
-}
-impl Eq for Key {}
 
-pub fn key_button(key: Key) -> u32 {
-    if key == Key::Up {
-        BUTTON_DUP | BUTTON_SUP
-    } else if key == Key::Down {
-        BUTTON_DDOWN | BUTTON_SDOWN
-    } else if key == Key::Left {
-        BUTTON_DLEFT | BUTTON_SLEFT
-    } else if key == Key::Right {
-        BUTTON_DRIGHT | BUTTON_SRIGHT
-    } else if key == Key::A {
-        BUTTON_A
-    } else if key == Key::B {
-        BUTTON_B
-    } else if key == Key::L {
-        BUTTON_L
-    } else if key == Key::R {
-        BUTTON_R
-    } else if key == Key::Start {
-        BUTTON_START
-    } else if key == Key::Select {
-        BUTTON_SELECT
-    } else {
-        BUTTON_STATS
+fn scale_axis(v: i16) -> i8 {
+    if v > -STICK_DEADZONE && v < STICK_DEADZONE {
+        return 0;
     }
+    let scaled = ((v as i32) * 80) / 32767;
+    scaled.max(-80).min(80) as i8
 }
 
+pub fn merge_gamepad(pad: &mut N64Pad, gp: &gamepkg::Gamepad) {
+    let b = gp.buttons;
+    if (b & 1) != 0 { pad.buttons |= N64_DUP; }
+    if (b & 2) != 0 { pad.buttons |= N64_DDOWN; }
+    if (b & 4) != 0 { pad.buttons |= N64_DLEFT; }
+    if (b & 8) != 0 { pad.buttons |= N64_DRIGHT; }
+    if (b & (1 << 4)) != 0 { pad.buttons |= N64_START; }
+    if (b & (1 << 8)) != 0 { pad.buttons |= N64_L; }
+    if (b & (1 << 9)) != 0 { pad.buttons |= N64_R; }
+    if (b & (1 << 12)) != 0 { pad.buttons |= N64_A; }
+    if (b & (1 << 13)) != 0 || (b & (1 << 14)) != 0 { pad.buttons |= N64_B; }
+    if (b & (1 << 15)) != 0
+        || gp.left_trigger > TRIGGER_THRESH
+        || gp.right_trigger > TRIGGER_THRESH
+    {
+        pad.buttons |= N64_Z;
+    }
+
+    // Right analog stick -> N64 C-Buttons
+    if gp.right_y > RIGHT_STICK_THRESH { pad.buttons |= N64_CUP; }
+    if gp.right_y < -RIGHT_STICK_THRESH { pad.buttons |= N64_CDOWN; }
+    if gp.right_x < -RIGHT_STICK_THRESH { pad.buttons |= N64_CLEFT; }
+    if gp.right_x > RIGHT_STICK_THRESH { pad.buttons |= N64_CRIGHT; }
+
+    // Left analog stick -> true proportional N64 analog stick
+    let gx = scale_axis(gp.left_x);
+    let gy = scale_axis(gp.left_y);
+    if gx != 0 {
+        pad.stick_x = gx;
+    }
+    if gy != 0 {
+        pad.stick_y = gy;
+    }
+}

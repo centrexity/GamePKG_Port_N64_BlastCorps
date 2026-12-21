@@ -1,13 +1,13 @@
 Blast Corps — GamePKG port
 
-Original game © Rare / Nintendo. This package contains only original
-Rust source written for GamePKG; it contains no ROM, disc image, or
-extracted commercial asset. Players supply their own Blast Corps
-(USA) (Rev 1) ROM.
+Original game © 1997 Rare / Nintendo. This package contains only Rust source
+code for GamePKG; it contains no ROM image, disc image, or extracted commercial
+assets. Players supply their own Blast Corps (USA) (Rev 1) ROM (.z64, .v64,
+.n64, or .zip).
 
-Behaviour reference: SlaveOfIDO/blastcorps (US Rev 1 decompilation).
 Host: GamePKG (centrexity/GamePKG), Apache-2.0.
 
-This port recipe is licensed under the Apache License, Version 2.0 — see LICENSE.
+This port package is licensed under the Apache License, Version 2.0 — see LICENSE.
 
-Thumbnail: original geometric illustration by SirDorksAlot, Apache-2.0. This is a generic illustration, not original game artwork.
+Thumbnail: original geometric illustration by SirDorksAlot, Apache-2.0.
+This is an original generic illustration, not original game artwork.

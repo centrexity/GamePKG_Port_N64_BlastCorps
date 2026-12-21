@@ -1,14 +1,6 @@
-# Blast Corps — credits
+# Blast Corps — Credits
 
-Port: SirDorksAlot, 100% Rust native reimplementation for GamePKG.
-Original game: Blast Corps (USA) (Rev 1), © Rare / Nintendo. No original
-game data, ROM, or extracted assets are included; players supply their
-own ROM.
-Behaviour reference: SlaveOfIDO/blastcorps, commit 482714c (US Rev 1
-decompilation). The port is original Rust written from the decompilation,
-not a recompilation of the original binary.
-Host: GamePKG (centrexity/GamePKG), v0.1.38 compatibility layer. No
-changes to GamePKG.
-Validation (port repository, SirDorksAlot/blast): 60/60 levels
-completable, 243 tests passing, framehash unchanged from the verified
-baseline, no reproducible frame over 10 ms in any vehicle.
+- **Port**: SirDorksAlot — 100% Rust statically compiled native port of Blast Corps (USA) (Rev 1) to GamePKG 0.4.x (`game_main` native services).
+- **Original game**: Blast Corps (USA) (Rev 1), © 1997 Rare / Nintendo. No original game data, ROM, or extracted assets are included in this package; players supply their own Blast Corps (USA) (Rev 1) ROM.
+- **Host**: GamePKG (`centrexity/GamePKG`), v0.4.x native-services compatibility layer (zero external Cargo dependencies, zero `unsafe`, compile-time SIMD lowering to AVX2/SSE2/NEON/scalar). No changes to GamePKG required.
+- **Thumbnail**: Original geometric illustration by SirDorksAlot (Apache-2.0).
