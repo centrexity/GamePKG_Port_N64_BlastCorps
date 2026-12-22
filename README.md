@@ -1,4 +1,14 @@
-# N64 — Blast Corps (GamePKG Native Port)
+# N64 - Blast Corps
+
+**Catalog source — see the port details for current compatibility and requirements.**
+
+[GamePKG host](https://github.com/centrexity/GamePKG) · [All ports](https://github.com/centrexity/GamePKG_Ports) · [Package source](blast-corps/)
+
+| Platform | Package ID |
+| --- | --- |
+| N64 | `com.sirdorksalot.blastcorps` |
+
+## Port overview
 
 100% Rust statically compiled native port of **Blast Corps (USA) (Rev 1)** for **GamePKG 0.4.x**.
 
