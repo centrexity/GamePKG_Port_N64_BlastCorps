@@ -107,6 +107,14 @@ const Z_FIXED_SCALE: f32 = 65532.0 * 16384.0;
 const Z_DECAL_BIAS_FP: i32 = 33 * 16384;
 const Z_MAX_SAFE_FP: i32 = 0x3FFF_C000;
 
+const INV_CHUNK_65536: [f32; 33] = [
+    65536.0,
+    65536.0, 32768.0, 21845.334, 16384.0, 13107.2, 10922.667, 9362.286, 8192.0,
+    7281.778, 6553.6, 5957.8184, 5461.3335, 5041.231, 4681.143, 4369.067, 4096.0,
+    3855.0588, 3640.889, 3449.2632, 3276.8, 3120.762, 2978.9092, 2849.3914, 2730.6667,
+    2621.44, 2520.6155, 2427.2593, 2340.5715, 2259.862, 2184.5334, 2114.0645, 2048.0,
+];
+
 struct CombDecoded {
     a0: u32, b0: u32, c0: u32, d0: u32,
     aa0: u32, ab0: u32, ac0: u32, ad0: u32,
@@ -212,6 +220,10 @@ struct DecodedTile {
     s_mask: usize,
     t_mask: usize,
     simple_wrap: bool,
+    can_direct_s: bool,
+    can_direct_t: bool,
+    direct_s_max: i32,
+    direct_t_max: i32,
     ft: FastTile,
     fast_tex: Box<[u32; 4096]>,
     big_tex: Vec<u32>,
@@ -238,6 +250,10 @@ impl DecodedTile {
             s_mask: 0,
             t_mask: 0,
             simple_wrap: false,
+            can_direct_s: false,
+            can_direct_t: false,
+            direct_s_max: -1,
+            direct_t_max: -1,
             ft: FastTile::empty(),
             fast_tex,
             big_tex: Vec::new(),
@@ -334,11 +350,40 @@ fn lerp_u32_rgba(t0: u32, t1: u32, frac: u32) -> u32 {
     rb | (g << 8) | (a << 24)
 }
 
+const I4_RGBA_LUT: [u32; 16] = [
+    0x0000_0000, 0x1111_1111, 0x2222_2222, 0x3333_3333,
+    0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777,
+    0x8888_8888, 0x9999_9999, 0xAAAA_AAAA, 0xBBBB_BBBB,
+    0xCCCC_CCCC, 0xDDDD_DDDD, 0xEEEE_EEEE, 0xFFFF_FFFF,
+];
+
 fn mul_rgb_u32(tx: u32, sr: u32, sg: u32, sb: u32) -> u32 {
     let r = (((tx & 0xFF) * sr) + 128) >> 8;
     let g = ((((tx >> 8) & 0xFF) * sg) + 128) >> 8;
     let b = ((((tx >> 16) & 0xFF) * sb) + 128) >> 8;
     r | (g << 8) | (b << 16) | 0xFF00_0000
+}
+
+fn mul_gray_u32(tx: u32, k: u32) -> u32 {
+    let rb = (((tx & 0x00FF_00FF) * k + 0x0080_0080) >> 8) & 0x00FF_00FF;
+    let g = ((((tx >> 8) & 0xFF) * k + 128) >> 8) << 8;
+    rb | g | 0xFF00_0000
+}
+
+fn range_in_bounds(fp: i32, step: i32, len: usize, max_v: i32) -> bool {
+    if len == 0 || max_v < 0 {
+        return false;
+    }
+    let v0 = fp >> 16;
+    if v0 < 0 || v0 > max_v {
+        return false;
+    }
+    if len == 1 || step == 0 {
+        return true;
+    }
+    let end_fp = (fp as i64) + (step as i64) * ((len - 1) as i64);
+    let v1 = end_fp >> 16;
+    v1 >= 0 && v1 <= (max_v as i64)
 }
 
 pub struct Rdp {
@@ -749,16 +794,13 @@ impl Rdp {
                         loop {
                             let d = match pairs.next() { Some(v) => v, None => break };
                             let b = tmem[(row_base + ((sx >> 1) ^ odd_xor)) & 0xFFF];
-                            let hi = (b >> 4) as u32;
-                            let lo = (b & 0xF) as u32;
-                            d[0] = ((hi << 4) | hi) * 0x0101_0101;
-                            d[1] = ((lo << 4) | lo) * 0x0101_0101;
+                            d[0] = I4_RGBA_LUT[(b >> 4) as usize];
+                            d[1] = I4_RGBA_LUT[(b & 0xF) as usize];
                             sx += 2;
                         }
                         for px in pairs.into_remainder().iter_mut() {
                             let b = tmem[(row_base + ((sx >> 1) ^ odd_xor)) & 0xFFF];
-                            let hi = (b >> 4) as u32;
-                            *px = ((hi << 4) | hi) * 0x0101_0101;
+                            *px = I4_RGBA_LUT[(b >> 4) as usize];
                         }
                         ty += 1;
                     }
@@ -859,6 +901,16 @@ impl Rdp {
             dt.s_mask = if ft.simple_wrap_s { (ft.mask_s_m - 1) as usize } else { 0 };
             dt.t_mask = if ft.simple_wrap_t { (ft.mask_t_m - 1) as usize } else { 0 };
             dt.simple_wrap = ft.simple_wrap_s && ft.simple_wrap_t;
+            dt.can_direct_s = dt.use_fast && !ft.ms;
+            dt.can_direct_t = dt.use_fast && !ft.mt;
+            let raw_sm = if !ft.cs && ft.mask_s_m != 0 { ft.mask_s_m - 1 }
+                else if ft.mask_s_m != 0 { ft.max_s.min(ft.mask_s_m - 1) }
+                else { ft.max_s };
+            let raw_tm = if !ft.ct && ft.mask_t_m != 0 { ft.mask_t_m - 1 }
+                else if ft.mask_t_m != 0 { ft.max_t.min(ft.mask_t_m - 1) }
+                else { ft.max_t };
+            dt.direct_s_max = raw_sm.min((dt.dec_w as i32) - 1);
+            dt.direct_t_max = raw_tm.min((dt.dec_h as i32) - 1);
             dt.ft = ft;
             return;
         }
@@ -903,6 +955,16 @@ impl Rdp {
             dt.use_fast = false;
             dt.valid = false;
         }
+        dt.can_direct_s = dt.use_fast && !ft.ms;
+        dt.can_direct_t = dt.use_fast && !ft.mt;
+        let raw_sm = if !ft.cs && ft.mask_s_m != 0 { ft.mask_s_m - 1 }
+            else if ft.mask_s_m != 0 { ft.max_s.min(ft.mask_s_m - 1) }
+            else { ft.max_s };
+        let raw_tm = if !ft.ct && ft.mask_t_m != 0 { ft.mask_t_m - 1 }
+            else if ft.mask_t_m != 0 { ft.max_t.min(ft.mask_t_m - 1) }
+            else { ft.max_t };
+        dt.direct_s_max = raw_sm.min((dec_w as i32) - 1);
+        dt.direct_t_max = raw_tm.min((dec_h as i32) - 1);
         dt.ft = ft;
     }
 
@@ -1090,6 +1152,8 @@ impl Rdp {
         let a_sel = if two_cycle { (oml >> 24) & 3 } else { (oml >> 26) & 3 };
         let m_sel = if two_cycle { (oml >> 20) & 3 } else { (oml >> 22) & 3 };
         let b_sel = if two_cycle { (oml >> 16) & 3 } else { (oml >> 18) & 3 };
+        let noop_bl = force_bl && m_sel == 0 && !(a_sel == 3 && b_sel == 3);
+        let eff_force_bl = force_bl && !noop_bl;
         BlendDecoded {
             oml,
             alpha_cmp,
@@ -1098,13 +1162,13 @@ impl Rdp {
             has_fog,
             fog_p0_is_fog: p0 == 2,
             fog_use_shade_a: a0 == 1,
-            force_bl,
+            force_bl: eff_force_bl,
             a_sel,
             m_sel,
             b_sel,
-            simple_opaque: !force_bl && !has_fog,
-            std_alpha_blend: force_bl && !has_fog && a_sel == 0 && m_sel == 1 && b_sel == 0,
-            fog_opaque: has_fog && !force_bl,
+            simple_opaque: !eff_force_bl && !has_fog,
+            std_alpha_blend: eff_force_bl && !has_fog && a_sel == 0 && m_sel == 1 && b_sel == 0,
+            fog_opaque: has_fog && !eff_force_bl,
             fog_c: self.fog_color,
             bl_c: self.blend_color,
         }
@@ -1311,6 +1375,12 @@ impl Rdp {
             _ => texels * 2,
         };
         let qwords = (bytes + 7) / 8;
+        let aligned_bytes = qwords * 8;
+        if dxt == 0 && (tmem_base & 7) == 0 && tmem_base + aligned_bytes <= 4096 && src_base + aligned_bytes <= rdram.len() {
+            self.tmem[tmem_base..tmem_base + aligned_bytes]
+                .copy_from_slice(&rdram[src_base..src_base + aligned_bytes]);
+            return;
+        }
         let mut t = 0usize;
         let mut q = 0usize;
         while q < qwords {
@@ -2059,6 +2129,58 @@ impl Rdp {
         if dt0.use_fast {
             let row_off = t_idx << dt0.stride_shift;
             let tex = &*dt0.fast_tex;
+            if dt0.can_direct_s && range_in_bounds(s_start_fp, s_step_fp, px_row.len(), dt0.direct_s_max) {
+                if s_step_fp == 0x4000 && (s_fp & 0xFFFF) < 0x4000 {
+                    let mut quads = px_row.chunks_exact_mut(4);
+                    loop {
+                        let q = match quads.next() { Some(v) => v, None => break };
+                        let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                        if ((tx >> 24) as u8) >= min_a {
+                            let c = tx | 0xFF00_0000;
+                            q[0] = c; q[1] = c; q[2] = c; q[3] = c;
+                        } else {
+                            all_opaque = false;
+                        }
+                        s_fp = s_fp.wrapping_add(0x1_0000);
+                    }
+                    for px in quads.into_remainder().iter_mut() {
+                        let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                        if ((tx >> 24) as u8) >= min_a { *px = tx | 0xFF00_0000; } else { all_opaque = false; }
+                        s_fp = s_fp.wrapping_add(0x4000);
+                    }
+                    return all_opaque;
+                }
+                if s_step_fp == 0x8000 && (s_fp & 0xFFFF) < 0x8000 {
+                    let mut pairs = px_row.chunks_exact_mut(2);
+                    loop {
+                        let p2 = match pairs.next() { Some(v) => v, None => break };
+                        let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                        if ((tx >> 24) as u8) >= min_a {
+                            let c = tx | 0xFF00_0000;
+                            p2[0] = c; p2[1] = c;
+                        } else {
+                            all_opaque = false;
+                        }
+                        s_fp = s_fp.wrapping_add(0x1_0000);
+                    }
+                    for px in pairs.into_remainder().iter_mut() {
+                        let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                        if ((tx >> 24) as u8) >= min_a { *px = tx | 0xFF00_0000; } else { all_opaque = false; }
+                        s_fp = s_fp.wrapping_add(0x8000);
+                    }
+                    return all_opaque;
+                }
+                for px in px_row.iter_mut() {
+                    let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                    if ((tx >> 24) as u8) >= min_a {
+                        *px = tx | 0xFF00_0000;
+                    } else {
+                        all_opaque = false;
+                    }
+                    s_fp = s_fp.wrapping_add(s_step_fp);
+                }
+                return all_opaque;
+            }
             if dt0.ft.simple_wrap_s {
                 let s_mask = dt0.s_mask;
                 for px in px_row.iter_mut() {
@@ -2112,6 +2234,7 @@ impl Rdp {
         let mut s_fp = s_start_fp;
         let mut all_opaque = true;
         let row_off = t_idx << dt0.stride_shift;
+        let s_direct = dt0.can_direct_s && range_in_bounds(s_start_fp, s_step_fp, px_row.len(), dt0.direct_s_max);
         let fast_simple = dt0.use_fast && dt0.ft.simple_wrap_s;
         let s_mask = dt0.s_mask;
         let tex = &*dt0.fast_tex;
@@ -2120,7 +2243,12 @@ impl Rdp {
         if dt0.use_fast && cd.fast_rgb == RGB_TEX0 && cd.fast_a == A_TEX0 && bd.simple_opaque {
             let min_a = if bd.alpha_cmp { bd.bl_thresh } else if bd.cvg_alpha { 1 } else { 0 };
             if min_a == 0 {
-                if fast_simple {
+                if s_direct {
+                    for px in px_row.iter_mut() {
+                        *px = tex[(row_off | ((s_fp >> 16) as usize)) & 4095] | 0xFF00_0000;
+                        s_fp = s_fp.wrapping_add(s_step_fp);
+                    }
+                } else if fast_simple {
                     for px in px_row.iter_mut() {
                         *px = tex[(row_off | (((s_fp >> 16) as usize) & s_mask)) & 4095] | 0xFF00_0000;
                         s_fp = s_fp.wrapping_add(s_step_fp);
@@ -2135,7 +2263,7 @@ impl Rdp {
                 return true;
             }
             for px in px_row.iter_mut() {
-                let s_idx = if fast_simple { ((s_fp >> 16) as usize) & s_mask } else { Self::wrap_coord_s(&dt0.ft, s_fp >> 16) };
+                let s_idx = if s_direct { (s_fp >> 16) as usize } else if fast_simple { ((s_fp >> 16) as usize) & s_mask } else { Self::wrap_coord_s(&dt0.ft, s_fp >> 16) };
                 let tx = tex[(row_off | s_idx) & 4095];
                 if ((tx >> 24) as u8) >= min_a {
                     *px = tx | 0xFF00_0000;
@@ -2148,38 +2276,79 @@ impl Rdp {
         }
 
         // Ultra-fast hoisted path: TEX0 alpha-blended (font / HUD / UI sprites)
-        if dt0.use_fast && cd.fast_rgb == RGB_TEX0 && cd.fast_a == A_TEX0 && bd.std_alpha_blend {
+        if dt0.use_fast && bd.std_alpha_blend {
             let min_a = if bd.alpha_cmp { bd.bl_thresh } else { 1 };
-            if fast_simple {
+            if cd.fast_rgb == RGB_TEX0 && cd.fast_a == A_TEX0 {
+                if s_direct {
+                    for px in px_row.iter_mut() {
+                        let tx = tex[(row_off | ((s_fp >> 16) as usize)) & 4095];
+                        s_fp = s_fp.wrapping_add(s_step_fp);
+                        let ca = (tx >> 24) as u8;
+                        if ca == 255 {
+                            *px = tx | 0xFF00_0000;
+                        } else if ca >= min_a && ca != 0 {
+                            *px = blend_src_over_u32(*px, tx);
+                            all_opaque = false;
+                        } else {
+                            all_opaque = false;
+                        }
+                    }
+                    return all_opaque;
+                }
+            } else if cd.fast_rgb == RGB_PRIM && cd.fast_a == A_TEX0_MUL_PRIM {
+                let prgb = (cd.prim[0] as u32) | ((cd.prim[1] as u32) << 8) | ((cd.prim[2] as u32) << 16);
+                let pa = cd.prim[3] as u32;
+                if pa == 0 { return false; }
                 for px in px_row.iter_mut() {
-                    let tx = tex[(row_off | (((s_fp >> 16) as usize) & s_mask)) & 4095];
+                    let s_idx = if s_direct { (s_fp >> 16) as usize } else if fast_simple { ((s_fp >> 16) as usize) & s_mask } else { Self::wrap_coord_s(&dt0.ft, s_fp >> 16) };
+                    let t0a = (tex[(row_off | s_idx) & 4095] >> 24) & 0xFF;
                     s_fp = s_fp.wrapping_add(s_step_fp);
-                    let ca = (tx >> 24) as u8;
+                    if t0a == 0 {
+                        all_opaque = false;
+                        continue;
+                    }
+                    let ca = if pa == 255 { t0a } else { (t0a * pa + 128) >> 8 };
                     if ca == 255 {
-                        *px = tx | 0xFF00_0000;
-                    } else if ca >= min_a && ca != 0 {
-                        *px = blend_src_over_u32(*px, tx);
+                        *px = prgb | 0xFF00_0000;
+                    } else if (ca as u8) >= min_a && ca != 0 {
+                        *px = blend_src_over_u32(*px, prgb | (ca << 24));
                         all_opaque = false;
                     } else {
                         all_opaque = false;
                     }
                 }
-            } else {
+                return all_opaque;
+            } else if cd.fast_rgb == RGB_TEX0_MUL_PRIM && cd.fast_a == A_TEX0_MUL_PRIM {
+                let pr = cd.prim[0] as u32;
+                let pg = cd.prim[1] as u32;
+                let pb = cd.prim[2] as u32;
+                let pa = cd.prim[3] as u32;
+                if pa == 0 { return false; }
+                let full_rgb = pr == 255 && pg == 255 && pb == 255;
                 for px in px_row.iter_mut() {
-                    let tx = tex[(row_off | Self::wrap_coord_s(&dt0.ft, s_fp >> 16)) & 4095];
+                    let s_idx = if s_direct { (s_fp >> 16) as usize } else if fast_simple { ((s_fp >> 16) as usize) & s_mask } else { Self::wrap_coord_s(&dt0.ft, s_fp >> 16) };
+                    let tx = tex[(row_off | s_idx) & 4095];
                     s_fp = s_fp.wrapping_add(s_step_fp);
-                    let ca = (tx >> 24) as u8;
-                    if ca == 255 {
-                        *px = tx | 0xFF00_0000;
-                    } else if ca >= min_a && ca != 0 {
-                        *px = blend_src_over_u32(*px, tx);
+                    let t0a = (tx >> 24) & 0xFF;
+                    if t0a == 0 {
                         all_opaque = false;
+                        continue;
+                    }
+                    let ca = if pa == 255 { t0a } else { (t0a * pa + 128) >> 8 };
+                    if (ca as u8) >= min_a && ca != 0 {
+                        let rgb = if full_rgb { tx } else { mul_rgb_u32(tx, pr, pg, pb) };
+                        if ca == 255 {
+                            *px = rgb | 0xFF00_0000;
+                        } else {
+                            *px = blend_src_over_u32(*px, (rgb & 0x00FF_FFFF) | (ca << 24));
+                            all_opaque = false;
+                        }
                     } else {
                         all_opaque = false;
                     }
                 }
+                return all_opaque;
             }
-            return all_opaque;
         }
 
         let std_bl = bd.std_alpha_blend;
@@ -2669,6 +2838,20 @@ impl Rdp {
             return;
         }
         if flat_shade {
+            if flat_r == flat_g && flat_g == flat_b {
+                for (px, zb) in px_c.iter_mut().zip(z_c.iter_mut()) {
+                    let zi = (z_fp >> 14) as u16;
+                    if zi <= *zb {
+                        *zb = zi;
+                        let idx = ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask);
+                        *px = mul_gray_u32(tex[idx & 4095], flat_r);
+                    }
+                    z_fp = z_fp.wrapping_add(dz_fp);
+                    s_fp = s_fp.wrapping_add(ds_fp);
+                    t_fp = t_fp.wrapping_add(dt_fp);
+                }
+                return;
+            }
             for (px, zb) in px_c.iter_mut().zip(z_c.iter_mut()) {
                 let zi = (z_fp >> 14) as u16;
                 if zi <= *zb {
@@ -2836,10 +3019,17 @@ impl Rdp {
         tlut: bool,
     ) {
         let fast_sw = dt0.use_fast && dt0.simple_wrap;
+        let direct_uv = dt0.can_direct_s && dt0.can_direct_t
+            && range_in_bounds(s_fp, ds_fp, px_c.len(), dt0.direct_s_max)
+            && range_in_bounds(t_fp, dt_fp, px_c.len(), dt0.direct_t_max);
+        let fast_clamp = dt0.use_fast && dt0.ft.cs && dt0.ft.ct && !dt0.ft.ms && !dt0.ft.mt
+            && dt0.ft.mask_s_m == 0 && dt0.ft.mask_t_m == 0;
         let tex = &*dt0.fast_tex;
         let sh_shift = dt0.stride_shift;
         let s_mask = dt0.s_mask;
         let t_mask = dt0.t_mask;
+        let max_s = dt0.ft.max_s;
+        let max_t = dt0.ft.max_t;
         let skip_zero_t0a = cd.zero_t0a_means_zero_a;
         let alpha_cmp = bd.alpha_cmp;
         let bl_thresh = bd.bl_thresh;
@@ -2849,36 +3039,150 @@ impl Rdp {
         let r_end = r_fp.wrapping_add(dr_fp.wrapping_mul(len_i));
         let g_end = g_fp.wrapping_add(dg_fp.wrapping_mul(len_i));
         let b_end = b_fp.wrapping_add(db_fp.wrapping_mul(len_i));
+        let a_end = a_fp.wrapping_add(da_fp.wrapping_mul(len_i));
         let rgb_safe = r_fp >= 0 && g_fp >= 0 && b_fp >= 0
             && r_end >= 0 && r_end < 0x00FF_FFFF
             && g_end >= 0 && g_end < 0x00FF_FFFF
             && b_end >= 0 && b_end < 0x00FF_FFFF;
+        let a_safe = a_fp >= 0 && a_end >= 0 && a_fp < 0x00FF_FFFF && a_end < 0x00FF_FFFF;
 
-        if fast_sw && z_cmp && z_bias_fp == 0 && z_safe && rgb_safe
-            && (cd.fast_rgb == RGB_TEX0_MUL_SHADE || cd.fast_rgb == RGB_TRILERP_MUL_SHADE)
-            && cd.fast_a == A_TEX0
-        {
-            let min_a = if alpha_cmp { bl_thresh } else { 1 };
+        let is_mul_sh = cd.fast_rgb == RGB_TEX0_MUL_SHADE || cd.fast_rgb == RGB_TRILERP_MUL_SHADE;
+        let is_a_sh = cd.fast_a == A_TEX0_MUL_SHADE || cd.fast_a == A_TEX0;
+        let min_a = if alpha_cmp { bl_thresh } else { 1 };
+
+        // Ultra-fast 2D/UI/overlay alpha-blended path (`!z_cmp && !z_upd`, e.g. G_RM_XLU_SURF):
+        // covers 100% of Name Entry & Blast Corps HUD/logo/emblem triangles!
+        if !z_cmp && !z_upd && is_mul_sh && is_a_sh && rgb_safe && a_safe && (direct_uv || fast_sw || fast_clamp) {
+            let flat_rgba = dr_fp == 0 && dg_fp == 0 && db_fp == 0 && da_fp == 0;
+            let flat_r = (r_fp >> 16) as u32;
+            let flat_g = (g_fp >> 16) as u32;
+            let flat_b = (b_fp >> 16) as u32;
+            let flat_a = if cd.fast_a == A_TEX0 { 255u32 } else { (a_fp >> 16) as u32 };
+            let full_bright_a255 = flat_rgba && flat_r == 255 && flat_g == 255 && flat_b == 255 && flat_a == 255;
+
+            if full_bright_a255 && direct_uv {
+                for px in px_c.iter_mut() {
+                    let idx = (((t_fp >> 16) as usize) << sh_shift) | ((s_fp >> 16) as usize);
+                    let tx = tex[idx & 4095];
+                    let ca = (tx >> 24) as u8;
+                    if ca == 255 {
+                        *px = tx;
+                    } else if ca >= min_a && ca != 0 {
+                        *px = blend_src_over_u32(*px, tx);
+                    }
+                    s_fp = s_fp.wrapping_add(ds_fp);
+                    t_fp = t_fp.wrapping_add(dt_fp);
+                }
+                return;
+            }
+            if full_bright_a255 && fast_sw {
+                for px in px_c.iter_mut() {
+                    let idx = ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask);
+                    let tx = tex[idx & 4095];
+                    let ca = (tx >> 24) as u8;
+                    if ca == 255 {
+                        *px = tx;
+                    } else if ca >= min_a && ca != 0 {
+                        *px = blend_src_over_u32(*px, tx);
+                    }
+                    s_fp = s_fp.wrapping_add(ds_fp);
+                    t_fp = t_fp.wrapping_add(dt_fp);
+                }
+                return;
+            }
+            if flat_rgba && flat_r == 255 && flat_g == 255 && flat_b == 255 && direct_uv {
+                for px in px_c.iter_mut() {
+                    let idx = (((t_fp >> 16) as usize) << sh_shift) | ((s_fp >> 16) as usize);
+                    let tx = tex[idx & 4095];
+                    let t0a = (tx >> 24) & 0xFF;
+                    if t0a != 0 {
+                        let ca = (t0a * flat_a + 128) >> 8;
+                        if (ca as u8) >= min_a && ca != 0 {
+                            *px = if ca == 255 { tx | 0xFF00_0000 } else { blend_src_over_u32(*px, (tx & 0x00FF_FFFF) | (ca << 24)) };
+                        }
+                    }
+                    s_fp = s_fp.wrapping_add(ds_fp);
+                    t_fp = t_fp.wrapping_add(dt_fp);
+                }
+                return;
+            }
+            let mul_a = cd.fast_a == A_TEX0_MUL_SHADE;
+            if direct_uv {
+                for px in px_c.iter_mut() {
+                    let idx = (((t_fp >> 16) as usize) << sh_shift) | ((s_fp >> 16) as usize);
+                    let tx = tex[idx & 4095];
+                    let t0a = (tx >> 24) & 0xFF;
+                    if t0a != 0 {
+                        let ca = if mul_a { (t0a * ((a_fp >> 16) as u32) + 128) >> 8 } else { t0a };
+                        if (ca as u8) >= min_a && ca != 0 {
+                            let rgb = mul_rgb_u32(tx, (r_fp >> 16) as u32, (g_fp >> 16) as u32, (b_fp >> 16) as u32);
+                            *px = if ca == 255 { rgb } else { blend_src_over_u32(*px, (rgb & 0x00FF_FFFF) | (ca << 24)) };
+                        }
+                    }
+                    r_fp = r_fp.wrapping_add(dr_fp);
+                    g_fp = g_fp.wrapping_add(dg_fp);
+                    b_fp = b_fp.wrapping_add(db_fp);
+                    a_fp = a_fp.wrapping_add(da_fp);
+                    s_fp = s_fp.wrapping_add(ds_fp);
+                    t_fp = t_fp.wrapping_add(dt_fp);
+                }
+                return;
+            }
+            for px in px_c.iter_mut() {
+                let idx = if fast_sw {
+                    ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask)
+                } else {
+                    (((t_fp >> 16).max(0).min(max_t) as usize) << sh_shift) | ((s_fp >> 16).max(0).min(max_s) as usize)
+                };
+                let tx = tex[idx & 4095];
+                let t0a = (tx >> 24) & 0xFF;
+                if t0a != 0 {
+                    let ca = if mul_a { (t0a * ((a_fp >> 16) as u32) + 128) >> 8 } else { t0a };
+                    if (ca as u8) >= min_a && ca != 0 {
+                        let rgb = mul_rgb_u32(tx, (r_fp >> 16) as u32, (g_fp >> 16) as u32, (b_fp >> 16) as u32);
+                        *px = if ca == 255 { rgb } else { blend_src_over_u32(*px, (rgb & 0x00FF_FFFF) | (ca << 24)) };
+                    }
+                }
+                r_fp = r_fp.wrapping_add(dr_fp);
+                g_fp = g_fp.wrapping_add(dg_fp);
+                b_fp = b_fp.wrapping_add(db_fp);
+                a_fp = a_fp.wrapping_add(da_fp);
+                s_fp = s_fp.wrapping_add(ds_fp);
+                t_fp = t_fp.wrapping_add(dt_fp);
+            }
+            return;
+        }
+
+        if (fast_sw || direct_uv) && z_cmp && z_bias_fp == 0 && z_safe && rgb_safe && a_safe && is_mul_sh && is_a_sh {
+            let mul_a = cd.fast_a == A_TEX0_MUL_SHADE;
             for (px, zb) in px_c.iter_mut().zip(z_c.iter_mut()) {
                 let zi = (z_fp >> 14) as u16;
                 if zi <= *zb {
-                    let idx = ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask);
+                    let idx = if direct_uv {
+                        (((t_fp >> 16) as usize) << sh_shift) | ((s_fp >> 16) as usize)
+                    } else {
+                        ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask)
+                    };
                     let t0_px = tex[idx & 4095];
-                    let ca = (t0_px >> 24) as u8;
-                    if ca >= min_a && ca != 0 {
-                        if z_upd { *zb = zi; }
-                        let rgb = mul_rgb_u32(t0_px, (r_fp >> 16) as u32, (g_fp >> 16) as u32, (b_fp >> 16) as u32);
-                        *px = if ca == 255 {
-                            rgb
-                        } else {
-                            blend_src_over_u32(*px, (rgb & 0x00FF_FFFF) | ((ca as u32) << 24))
-                        };
+                    let t0a = (t0_px >> 24) & 0xFF;
+                    if t0a != 0 {
+                        let ca = if mul_a { (t0a * ((a_fp >> 16) as u32) + 128) >> 8 } else { t0a };
+                        if (ca as u8) >= min_a && ca != 0 {
+                            if z_upd { *zb = zi; }
+                            let rgb = mul_rgb_u32(t0_px, (r_fp >> 16) as u32, (g_fp >> 16) as u32, (b_fp >> 16) as u32);
+                            *px = if ca == 255 {
+                                rgb
+                            } else {
+                                blend_src_over_u32(*px, (rgb & 0x00FF_FFFF) | (ca << 24))
+                            };
+                        }
                     }
                 }
                 z_fp = z_fp.wrapping_add(dz_fp);
                 r_fp = r_fp.wrapping_add(dr_fp);
                 g_fp = g_fp.wrapping_add(dg_fp);
                 b_fp = b_fp.wrapping_add(db_fp);
+                a_fp = a_fp.wrapping_add(da_fp);
                 s_fp = s_fp.wrapping_add(ds_fp);
                 t_fp = t_fp.wrapping_add(dt_fp);
             }
@@ -2962,20 +3266,24 @@ impl Rdp {
         let ultra_opaque = dt0.use_fast && dt0.simple_wrap && bd.simple_opaque && !bd.alpha_cmp && !bd.cvg_alpha
             && (cd.fast_rgb == RGB_TEX0 || cd.fast_rgb == RGB_TEX0_MUL_SHADE
                 || cd.fast_rgb == RGB_TRILERP || cd.fast_rgb == RGB_TRILERP_MUL_SHADE);
+        let fast_cutout = dt0.use_fast && dt0.simple_wrap && bd.simple_opaque && (bd.cvg_alpha || bd.alpha_cmp)
+            && (cd.fast_rgb == RGB_TEX0_MUL_SHADE || cd.fast_rgb == RGB_TRILERP_MUL_SHADE)
+            && (cd.fast_a == A_TEX0 || cd.fast_a == A_TEX0_MUL_SHADE);
         let skip_zero_t0a = cd.zero_t0a_means_zero_a && (bd.cvg_alpha || (bd.alpha_cmp && bd.bl_thresh > 0));
+        let is_affine = diw_dx.abs() < 1e-8;
 
         let mut i = 0usize;
         while i < span_len {
-            let chunk = (span_len - i).min(32);
+            let chunk = if is_affine { span_len - i } else { (span_len - i).min(32) };
             let cf = chunk as f32;
             let ci = chunk as i32;
             sw += dsw_dx * cf;
             tw += dtw_dx * cf;
             iw += diw_dx * cf;
-            let w_end = if iw.abs() > 1e-9 { 1.0 / iw } else { 1.0 };
+            let w_end = if is_affine { w0_rec } else if iw.abs() > 1e-9 { 1.0 / iw } else { 1.0 };
             let s_next = sw * w_end * dt0.ft.scale_s;
             let t_next = tw * w_end * dt0.ft.scale_t;
-            let inv_c = 65536.0 / cf;
+            let inv_c = if chunk <= 32 { INV_CHUNK_65536[chunk] } else { 65536.0 / cf };
             let mut s_fp = (s_cur * 65536.0) as i32 - uls_fp;
             let mut t_fp = (t_cur * 65536.0) as i32 - ult_fp;
             let ds_fp = ((s_next - s_cur) * inv_c) as i32;
@@ -2999,6 +3307,64 @@ impl Rdp {
                     r_fp, g_fp, b_fp, a_fp, dr_fp, dg_fp, db_fp, da_fp,
                     z_cmp, z_upd, z_bias_fp, tlut,
                 );
+            } else if fast_cutout && z_cmp && z_upd && z_bias_fp == 0 {
+                let z_end = z_fp.wrapping_add(dz_fp.wrapping_mul(ci));
+                let z_safe = z_fp >= 0 && z_end >= 0 && z_fp <= Z_MAX_SAFE_FP && z_end <= Z_MAX_SAFE_FP;
+                let r_end = r_fp.wrapping_add(dr_fp.wrapping_mul(ci));
+                let g_end = g_fp.wrapping_add(dg_fp.wrapping_mul(ci));
+                let b_end = b_fp.wrapping_add(db_fp.wrapping_mul(ci));
+                let a_end = a_fp.wrapping_add(da_fp.wrapping_mul(ci));
+                let rgb_safe = r_fp >= 0 && g_fp >= 0 && b_fp >= 0 && a_fp >= 0
+                    && r_end >= 0 && r_end < 0x00FF_FFFF
+                    && g_end >= 0 && g_end < 0x00FF_FFFF
+                    && b_end >= 0 && b_end < 0x00FF_FFFF
+                    && a_end >= 0 && a_end < 0x00FF_FFFF;
+                let tex = &*dt0.fast_tex;
+                let sh_shift = dt0.stride_shift;
+                let s_mask = dt0.s_mask;
+                let t_mask = dt0.t_mask;
+                let min_a = if bd.alpha_cmp { bd.bl_thresh } else { 1 };
+                let mul_a = cd.fast_a == A_TEX0_MUL_SHADE;
+                let mut z = z_fp; let mut r = r_fp; let mut g = g_fp; let mut b = b_fp; let mut a = a_fp;
+                if z_safe && rgb_safe {
+                    for (px, zb) in px_c.iter_mut().zip(z_c.iter_mut()) {
+                        let zi = (z >> 14) as u16;
+                        if zi <= *zb {
+                            let idx = ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask);
+                            let tx = tex[idx & 4095];
+                            let t0a = (tx >> 24) & 0xFF;
+                            if t0a != 0 {
+                                let ca = if mul_a { (t0a * ((a >> 16) as u32) + 128) >> 8 } else { t0a };
+                                if (ca as u8) >= min_a && (!bd.cvg_alpha || ca != 0) {
+                                    *zb = zi;
+                                    *px = mul_rgb_u32(tx, (r >> 16) as u32, (g >> 16) as u32, (b >> 16) as u32);
+                                }
+                            }
+                        }
+                        z = z.wrapping_add(dz_fp); r = r.wrapping_add(dr_fp); g = g.wrapping_add(dg_fp);
+                        b = b.wrapping_add(db_fp); a = a.wrapping_add(da_fp);
+                        s_fp = s_fp.wrapping_add(ds_fp); t_fp = t_fp.wrapping_add(dt_fp);
+                    }
+                } else {
+                    for (px, zb) in px_c.iter_mut().zip(z_c.iter_mut()) {
+                        let zi = z_fp_to_u16(z);
+                        if zi <= *zb {
+                            let idx = ((((t_fp >> 16) as usize) & t_mask) << sh_shift) | (((s_fp >> 16) as usize) & s_mask);
+                            let tx = tex[idx & 4095];
+                            let t0a = (tx >> 24) & 0xFF;
+                            if t0a != 0 {
+                                let ca = if mul_a { (t0a * clamp_u8_i32(a >> 16) + 128) >> 8 } else { t0a };
+                                if (ca as u8) >= min_a && (!bd.cvg_alpha || ca != 0) {
+                                    *zb = zi;
+                                    *px = mul_rgb_u32(tx, clamp_u8_i32(r >> 16), clamp_u8_i32(g >> 16), clamp_u8_i32(b >> 16));
+                                }
+                            }
+                        }
+                        z = z.wrapping_add(dz_fp); r = r.wrapping_add(dr_fp); g = g.wrapping_add(dg_fp);
+                        b = b.wrapping_add(db_fp); a = a.wrapping_add(da_fp);
+                        s_fp = s_fp.wrapping_add(ds_fp); t_fp = t_fp.wrapping_add(dt_fp);
+                    }
+                }
             } else if bd.fog_opaque {
                 let mut z = z_fp; let mut r = r_fp; let mut g = g_fp; let mut b = b_fp; let mut a = a_fp;
                 let z_end = z_fp.wrapping_add(dz_fp.wrapping_mul(ci));
@@ -3140,18 +3506,21 @@ impl Rdp {
         let frac = cd.prim_lod as u32;
         let fast_tri_opaque = bd.simple_opaque && !bd.alpha_cmp && !bd.cvg_alpha
             && cd.fast_rgb == RGB_TRILERP_MUL_SHADE;
+        let fast_t1a_opaque = bd.simple_opaque && !bd.alpha_cmp && !bd.cvg_alpha
+            && cd.fast_rgb == RGB_LERP_T1_T0_T1A;
+        let is_affine = diw_dx.abs() < 1e-8;
 
         let mut i = 0usize;
         while i < span_len {
-            let chunk = (span_len - i).min(32);
+            let chunk = if is_affine { span_len - i } else { (span_len - i).min(32) };
             let cf = chunk as f32;
             sw += dsw_dx * cf;
             tw += dtw_dx * cf;
             iw += diw_dx * cf;
-            let w_end = if iw.abs() > 1e-9 { 1.0 / iw } else { 1.0 };
+            let w_end = if is_affine { w0_rec } else if iw.abs() > 1e-9 { 1.0 / iw } else { 1.0 };
             let s_next = sw * w_end;
             let t_next = tw * w_end;
-            let inv_c = 65536.0 / cf;
+            let inv_c = if chunk <= 32 { INV_CHUNK_65536[chunk] } else { 65536.0 / cf };
 
             let mut s0_fp = (s_cur * dt0.ft.scale_s * 65536.0) as i32 - uls0_fp;
             let mut t0_fp = (t_cur * dt0.ft.scale_t * 65536.0) as i32 - ult0_fp;
@@ -3166,7 +3535,61 @@ impl Rdp {
             let px_c = &mut px_row[i..end_i];
             let z_c = &mut z_row[i..end_i];
 
-            if fast_tri_opaque {
+            if fast_t1a_opaque && !z_cmp && !z_upd && dt0.use_fast && dt1.use_fast {
+                let d0 = dt0.can_direct_s && dt0.can_direct_t
+                    && range_in_bounds(s0_fp, ds0_fp, chunk, dt0.direct_s_max)
+                    && range_in_bounds(t0_fp, dt0_fp, chunk, dt0.direct_t_max);
+                let sw0 = dt0.simple_wrap;
+                let d1 = dt1.can_direct_s && dt1.can_direct_t
+                    && range_in_bounds(s1_fp, ds1_fp, chunk, dt1.direct_s_max)
+                    && range_in_bounds(t1_fp, dt1_fp, chunk, dt1.direct_t_max);
+                let sw1 = dt1.simple_wrap;
+                let tex0 = &*dt0.fast_tex;
+                let tex1 = &*dt1.fast_tex;
+                let sh0 = dt0.stride_shift; let sm0 = dt0.s_mask; let tm0 = dt0.t_mask;
+                let sh1 = dt1.stride_shift; let sm1 = dt1.s_mask; let tm1 = dt1.t_mask;
+                if d0 && sw1 {
+                    for px in px_c.iter_mut() {
+                        let i1 = ((((t1_fp >> 16) as usize) & tm1) << sh1) | (((s1_fp >> 16) as usize) & sm1);
+                        let t1_px = tex1[i1 & 4095];
+                        let a1 = (t1_px >> 24) & 0xFF;
+                        if a1 == 255 {
+                            *px = t1_px | 0xFF00_0000;
+                        } else {
+                            let i0 = (((t0_fp >> 16) as usize) << sh0) | ((s0_fp >> 16) as usize);
+                            let t0_px = tex0[i0 & 4095];
+                            *px = if a1 == 0 { t0_px | 0xFF00_0000 } else { lerp_u32_rgba(t0_px, t1_px, a1) | 0xFF00_0000 };
+                        }
+                        s0_fp = s0_fp.wrapping_add(ds0_fp); t0_fp = t0_fp.wrapping_add(dt0_fp);
+                        s1_fp = s1_fp.wrapping_add(ds1_fp); t1_fp = t1_fp.wrapping_add(dt1_fp);
+                    }
+                } else {
+                    for px in px_c.iter_mut() {
+                        let t1_px = if d1 {
+                            tex1[((((t1_fp >> 16) as usize) << sh1) | ((s1_fp >> 16) as usize)) & 4095]
+                        } else if sw1 {
+                            tex1[(((((t1_fp >> 16) as usize) & tm1) << sh1) | (((s1_fp >> 16) as usize) & sm1)) & 4095]
+                        } else {
+                            Self::sample_decoded_fp(tmem, tlut_tbl, dt1, s1_fp, t1_fp, tlut)
+                        };
+                        let a1 = (t1_px >> 24) & 0xFF;
+                        if a1 == 255 {
+                            *px = t1_px | 0xFF00_0000;
+                        } else {
+                            let t0_px = if d0 {
+                                tex0[((((t0_fp >> 16) as usize) << sh0) | ((s0_fp >> 16) as usize)) & 4095]
+                            } else if sw0 {
+                                tex0[(((((t0_fp >> 16) as usize) & tm0) << sh0) | (((s0_fp >> 16) as usize) & sm0)) & 4095]
+                            } else {
+                                Self::sample_decoded_fp(tmem, tlut_tbl, dt0, s0_fp, t0_fp, tlut)
+                            };
+                            *px = if a1 == 0 { t0_px | 0xFF00_0000 } else { lerp_u32_rgba(t0_px, t1_px, a1) | 0xFF00_0000 };
+                        }
+                        s0_fp = s0_fp.wrapping_add(ds0_fp); t0_fp = t0_fp.wrapping_add(dt0_fp);
+                        s1_fp = s1_fp.wrapping_add(ds1_fp); t1_fp = t1_fp.wrapping_add(dt1_fp);
+                    }
+                }
+            } else if fast_tri_opaque {
                 let ci = chunk as i32;
                 let z_end = z_fp.wrapping_add(dz_fp.wrapping_mul(ci));
                 let z_safe = z_fp >= 0 && z_end >= 0 && z_fp <= Z_MAX_SAFE_FP && z_end <= Z_MAX_SAFE_FP;
@@ -3390,17 +3813,29 @@ impl Rdp {
         let db1_dx = e1_a * abs_inv_area;
         let db2_dx = e2_a * abs_inv_area;
 
-        let dz_dx = db0_dx * v0.z + db1_dx * v1.z + db2_dx * v2.z;
-        let dz_fp = (dz_dx * Z_FIXED_SCALE) as i32;
-        let drgba = [
-            db0_dx * v0.r + db1_dx * v1.r + db2_dx * v2.r,
-            db0_dx * v0.g + db1_dx * v1.g + db2_dx * v2.g,
-            db0_dx * v0.b + db1_dx * v1.b + db2_dx * v2.b,
-            db0_dx * v0.a + db1_dx * v1.a + db2_dx * v2.a,
-        ];
+        let flat_z = v0.z == v1.z && v1.z == v2.z;
+        let flat_vcolor = v0.r == v1.r && v1.r == v2.r
+            && v0.g == v1.g && v1.g == v2.g
+            && v0.b == v1.b && v1.b == v2.b
+            && v0.a == v1.a && v1.a == v2.a;
+        let flat_inv_w = v0.inv_w == v1.inv_w && v1.inv_w == v2.inv_w;
+
+        let dz_fp = if flat_z { 0 } else { ((db0_dx * v0.z + db1_dx * v1.z + db2_dx * v2.z) * Z_FIXED_SCALE) as i32 };
+        let drgba = if flat_vcolor {
+            [0.0f32; 4]
+        } else {
+            [
+                db0_dx * v0.r + db1_dx * v1.r + db2_dx * v2.r,
+                db0_dx * v0.g + db1_dx * v1.g + db2_dx * v2.g,
+                db0_dx * v0.b + db1_dx * v1.b + db2_dx * v2.b,
+                db0_dx * v0.a + db1_dx * v1.a + db2_dx * v2.a,
+            ]
+        };
         let dsw_dx = db0_dx * sw0 + db1_dx * sw1 + db2_dx * sw2;
         let dtw_dx = db0_dx * tw0 + db1_dx * tw1 + db2_dx * tw2;
-        let diw_dx = db0_dx * v0.inv_w + db1_dx * v1.inv_w + db2_dx * v2.inv_w;
+        let diw_dx = if flat_inv_w { 0.0 } else { db0_dx * v0.inv_w + db1_dx * v1.inv_w + db2_dx * v2.inv_w };
+        let flat_z_fp = (v0.z * Z_FIXED_SCALE) as i32;
+        let flat_rgba = [v0.r, v0.g, v0.b, v0.a];
 
         let untex_fast = !sample_t0 && !sample_t1 && bd.simple_opaque && !bd.alpha_cmp && !bd.cvg_alpha;
         let tex0_fast = sample_t0 && !sample_t1;
@@ -3470,14 +3905,17 @@ impl Rdp {
                     let b1 = (fx0 * e1_a + c1) * abs_inv_area;
                     let b2 = (fx0 * e2_a + c2) * abs_inv_area;
 
-                    let z = b0 * v0.z + b1 * v1.z + b2 * v2.z;
-                    let z_fp = (z * Z_FIXED_SCALE) as i32;
-                    let rgba = [
-                        b0 * v0.r + b1 * v1.r + b2 * v2.r,
-                        b0 * v0.g + b1 * v1.g + b2 * v2.g,
-                        b0 * v0.b + b1 * v1.b + b2 * v2.b,
-                        b0 * v0.a + b1 * v1.a + b2 * v2.a,
-                    ];
+                    let z_fp = if flat_z { flat_z_fp } else { ((b0 * v0.z + b1 * v1.z + b2 * v2.z) * Z_FIXED_SCALE) as i32 };
+                    let rgba = if flat_vcolor {
+                        flat_rgba
+                    } else {
+                        [
+                            b0 * v0.r + b1 * v1.r + b2 * v2.r,
+                            b0 * v0.g + b1 * v1.g + b2 * v2.g,
+                            b0 * v0.b + b1 * v1.b + b2 * v2.b,
+                            b0 * v0.a + b1 * v1.a + b2 * v2.a,
+                        ]
+                    };
                     let row = (py as usize) * fb_w_u;
                     let xs = x_start as usize;
                     let xe = x_end as usize;
