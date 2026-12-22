@@ -4,36 +4,69 @@
 use crate::n64::N64;
 
 pub fn dispatch(n: &mut N64) {
-    let v_pc = n.pc;
-    if v_pc >= 0x80206008 && v_pc <= 0x80206044 { f_80206008(n); return; }
-    if v_pc >= 0x80206074 && v_pc <= 0x80206114 { f_80206074(n); return; }
-    if v_pc >= 0x8020611C && v_pc <= 0x802061A0 { f_8020611c(n); return; }
-    if v_pc >= 0x802061A8 && v_pc <= 0x8020621C { f_802061a8(n); return; }
-    if v_pc >= 0x8020622C && v_pc <= 0x802062AC { f_8020622c(n); return; }
-    if v_pc >= 0x802062D0 && v_pc <= 0x8020635C { f_802062d0(n); return; }
-    if v_pc >= 0x80206364 && v_pc <= 0x80206404 { f_80206364(n); return; }
-    if v_pc >= 0x80206408 && v_pc <= 0x80206478 { f_80206408(n); return; }
-    if v_pc >= 0x8020647C && v_pc <= 0x802064E0 { f_8020647c(n); return; }
-    if v_pc >= 0x80206520 && v_pc <= 0x802065A4 { f_80206520(n); return; }
-    if v_pc >= 0x802065C0 && v_pc <= 0x80206638 { f_802065c0(n); return; }
-    if v_pc >= 0x80206664 && v_pc <= 0x802066DC { f_80206664(n); return; }
-    if v_pc >= 0x8020670C && v_pc <= 0x80206784 { f_8020670c(n); return; }
-    if v_pc >= 0x80206788 && v_pc <= 0x80206804 { f_80206788(n); return; }
-    if v_pc >= 0x80206824 && v_pc <= 0x802068C0 { f_80206824(n); return; }
-    if v_pc >= 0x802068CC && v_pc <= 0x8020693C { f_802068cc(n); return; }
-    if v_pc >= 0x80206970 && v_pc <= 0x80206A18 { f_80206970(n); return; }
-    if v_pc >= 0x80206A1C && v_pc <= 0x80206AB4 { f_80206a1c(n); return; }
-    if v_pc >= 0x80206AC0 && v_pc <= 0x80206B58 { f_80206ac0(n); return; }
-    if v_pc >= 0x80206B68 && v_pc <= 0x80206BC4 { f_80206b68(n); return; }
-    if v_pc >= 0x80206BEC && v_pc <= 0x80206C7C { f_80206bec(n); return; }
-    if v_pc >= 0x80206C84 && v_pc <= 0x80206CEC { f_80206c84(n); return; }
-    if v_pc >= 0x80206D20 && v_pc <= 0x80206DB4 { f_80206d20(n); return; }
-    if v_pc >= 0x80206DD0 && v_pc <= 0x80206E54 { f_80206dd0(n); return; }
-    if v_pc >= 0x80206E64 && v_pc <= 0x80206ED4 { f_80206e64(n); return; }
-    if v_pc >= 0x80206EFC && v_pc <= 0x80206F60 { f_80206efc(n); return; }
-    if v_pc >= 0x80206FA8 && v_pc <= 0x80206FE0 { f_80206fa8(n); return; }
-    if v_pc >= 0x8020701C && v_pc <= 0x8020707C { f_8020701c(n); return; }
-    n.on_uncompiled();
+    loop {
+        let v_pc = n.pc;
+        if v_pc < 0x80206824 {
+            if v_pc < 0x80206408 {
+                if v_pc < 0x802061A8 {
+                    if v_pc >= 0x80206008 && v_pc <= 0x80206044 { f_80206008(n); }
+                    else                     if v_pc >= 0x80206074 && v_pc <= 0x80206114 { f_80206074(n); }
+                    else                     if v_pc >= 0x8020611C && v_pc <= 0x802061A0 { f_8020611c(n); }
+                    else { n.on_uncompiled(); return; }
+                } else {
+                    if v_pc >= 0x802061A8 && v_pc <= 0x8020621C { f_802061a8(n); }
+                    else                     if v_pc >= 0x8020622C && v_pc <= 0x802062AC { f_8020622c(n); }
+                    else                     if v_pc >= 0x802062D0 && v_pc <= 0x8020635C { f_802062d0(n); }
+                    else                     if v_pc >= 0x80206364 && v_pc <= 0x80206404 { f_80206364(n); }
+                    else { n.on_uncompiled(); return; }
+                }
+            } else {
+                if v_pc < 0x802065C0 {
+                    if v_pc >= 0x80206408 && v_pc <= 0x80206478 { f_80206408(n); }
+                    else                     if v_pc >= 0x8020647C && v_pc <= 0x802064E0 { f_8020647c(n); }
+                    else                     if v_pc >= 0x80206520 && v_pc <= 0x802065A4 { f_80206520(n); }
+                    else { n.on_uncompiled(); return; }
+                } else {
+                    if v_pc >= 0x802065C0 && v_pc <= 0x80206638 { f_802065c0(n); }
+                    else                     if v_pc >= 0x80206664 && v_pc <= 0x802066DC { f_80206664(n); }
+                    else                     if v_pc >= 0x8020670C && v_pc <= 0x80206784 { f_8020670c(n); }
+                    else                     if v_pc >= 0x80206788 && v_pc <= 0x80206804 { f_80206788(n); }
+                    else { n.on_uncompiled(); return; }
+                }
+            }
+        } else {
+            if v_pc < 0x80206C84 {
+                if v_pc < 0x80206A1C {
+                    if v_pc >= 0x80206824 && v_pc <= 0x802068C0 { f_80206824(n); }
+                    else                     if v_pc >= 0x802068CC && v_pc <= 0x8020693C { f_802068cc(n); }
+                    else                     if v_pc >= 0x80206970 && v_pc <= 0x80206A18 { f_80206970(n); }
+                    else { n.on_uncompiled(); return; }
+                } else {
+                    if v_pc >= 0x80206A1C && v_pc <= 0x80206AB4 { f_80206a1c(n); }
+                    else                     if v_pc >= 0x80206AC0 && v_pc <= 0x80206B58 { f_80206ac0(n); }
+                    else                     if v_pc >= 0x80206B68 && v_pc <= 0x80206BC4 { f_80206b68(n); }
+                    else                     if v_pc >= 0x80206BEC && v_pc <= 0x80206C7C { f_80206bec(n); }
+                    else { n.on_uncompiled(); return; }
+                }
+            } else {
+                if v_pc < 0x80206E64 {
+                    if v_pc >= 0x80206C84 && v_pc <= 0x80206CEC { f_80206c84(n); }
+                    else                     if v_pc >= 0x80206D20 && v_pc <= 0x80206DB4 { f_80206d20(n); }
+                    else                     if v_pc >= 0x80206DD0 && v_pc <= 0x80206E54 { f_80206dd0(n); }
+                    else { n.on_uncompiled(); return; }
+                } else {
+                    if v_pc >= 0x80206E64 && v_pc <= 0x80206ED4 { f_80206e64(n); }
+                    else                     if v_pc >= 0x80206EFC && v_pc <= 0x80206F60 { f_80206efc(n); }
+                    else                     if v_pc >= 0x80206FA8 && v_pc <= 0x80206FE0 { f_80206fa8(n); }
+                    else                     if v_pc >= 0x8020701C && v_pc <= 0x8020707C { f_8020701c(n); }
+                    else { n.on_uncompiled(); return; }
+                }
+            }
+        }
+        if n.cycles >= n.next_event || n.irq_check || n.halted { return; }
+        let nxt = n.pc;
+        if nxt < 0x80206008 || nxt > 0x8020707C { return; }
+    }
 }
 
 pub fn f_80206008(n: &mut N64) {

@@ -4,69 +4,134 @@
 use crate::n64::N64;
 
 pub fn dispatch(n: &mut N64) {
-    let v_pc = n.pc;
-    if v_pc >= 0x801F4000 && v_pc <= 0x801F4078 { f_801f4000(n); return; }
-    if v_pc >= 0x801F4080 && v_pc <= 0x801F40F8 { f_801f4080(n); return; }
-    if v_pc >= 0x801F4110 && v_pc <= 0x801F4110 { f_801f4110(n); return; }
-    if v_pc >= 0x801F4190 && v_pc <= 0x801F4190 { f_801f4190(n); return; }
-    if v_pc >= 0x801F4210 && v_pc <= 0x801F4210 { f_801f4210(n); return; }
-    if v_pc >= 0x801F4290 && v_pc <= 0x801F4290 { f_801f4290(n); return; }
-    if v_pc >= 0x801F4310 && v_pc <= 0x801F4354 { f_801f4310(n); return; }
-    if v_pc >= 0x801F4374 && v_pc <= 0x801F43F4 { f_801f4374(n); return; }
-    if v_pc >= 0x801F4410 && v_pc <= 0x801F4480 { f_801f4410(n); return; }
-    if v_pc >= 0x801F4488 && v_pc <= 0x801F4488 { f_801f4488(n); return; }
-    if v_pc >= 0x801F44C8 && v_pc <= 0x801F44C8 { f_801f44c8(n); return; }
-    if v_pc >= 0x801F4548 && v_pc <= 0x801F4548 { f_801f4548(n); return; }
-    if v_pc >= 0x801F45C8 && v_pc <= 0x801F4630 { f_801f45c8(n); return; }
-    if v_pc >= 0x801F4668 && v_pc <= 0x801F46F4 { f_801f4668(n); return; }
-    if v_pc >= 0x801F46FC && v_pc <= 0x801F4760 { f_801f46fc(n); return; }
-    if v_pc >= 0x801F4768 && v_pc <= 0x801F47E0 { f_801f4768(n); return; }
-    if v_pc >= 0x801F47E8 && v_pc <= 0x801F4860 { f_801f47e8(n); return; }
-    if v_pc >= 0x801F4878 && v_pc <= 0x801F4898 { f_801f4878(n); return; }
-    if v_pc >= 0x801F48F8 && v_pc <= 0x801F4918 { f_801f48f8(n); return; }
-    if v_pc >= 0x801F4960 && v_pc <= 0x801F49DC { f_801f4960(n); return; }
-    if v_pc >= 0x801F49E4 && v_pc <= 0x801F49E4 { f_801f49e4(n); return; }
-    if v_pc >= 0x801F4A64 && v_pc <= 0x801F4AF4 { f_801f4a64(n); return; }
-    if v_pc >= 0x801F4AFC && v_pc <= 0x801F4B70 { f_801f4afc(n); return; }
-    if v_pc >= 0x801F4B78 && v_pc <= 0x801F4BEC { f_801f4b78(n); return; }
-    if v_pc >= 0x801F4BF0 && v_pc <= 0x801F4C3C { f_801f4bf0(n); return; }
-    if v_pc >= 0x801F4C80 && v_pc <= 0x801F4D00 { f_801f4c80(n); return; }
-    if v_pc >= 0x801F4D24 && v_pc <= 0x801F4D9C { f_801f4d24(n); return; }
-    if v_pc >= 0x801F4DD0 && v_pc <= 0x801F4E60 { f_801f4dd0(n); return; }
-    if v_pc >= 0x801F4E70 && v_pc <= 0x801F4EF8 { f_801f4e70(n); return; }
-    if v_pc >= 0x801F4F1C && v_pc <= 0x801F4FA8 { f_801f4f1c(n); return; }
-    if v_pc >= 0x801F4FBC && v_pc <= 0x801F4FBC { f_801f4fbc(n); return; }
-    if v_pc >= 0x801F503C && v_pc <= 0x801F503C { f_801f503c(n); return; }
-    if v_pc >= 0x801F50BC && v_pc <= 0x801F50BC { f_801f50bc(n); return; }
-    if v_pc >= 0x801F513C && v_pc <= 0x801F51BC { f_801f513c(n); return; }
-    if v_pc >= 0x801F51C8 && v_pc <= 0x801F51C8 { f_801f51c8(n); return; }
-    if v_pc >= 0x801F5248 && v_pc <= 0x801F5248 { f_801f5248(n); return; }
-    if v_pc >= 0x801F52C8 && v_pc <= 0x801F5348 { f_801f52c8(n); return; }
-    if v_pc >= 0x801F5350 && v_pc <= 0x801F53A8 { f_801f5350(n); return; }
-    if v_pc >= 0x801F53B4 && v_pc <= 0x801F53B4 { f_801f53b4(n); return; }
-    if v_pc >= 0x801F5434 && v_pc <= 0x801F5434 { f_801f5434(n); return; }
-    if v_pc >= 0x801F54B4 && v_pc <= 0x801F54B4 { f_801f54b4(n); return; }
-    if v_pc >= 0x801F5534 && v_pc <= 0x801F55B4 { f_801f5534(n); return; }
-    if v_pc >= 0x801F55D8 && v_pc <= 0x801F564C { f_801f55d8(n); return; }
-    if v_pc >= 0x801F5678 && v_pc <= 0x801F56C8 { f_801f5678(n); return; }
-    if v_pc >= 0x801F56CC && v_pc <= 0x801F56CC { f_801f56cc(n); return; }
-    if v_pc >= 0x801F5730 && v_pc <= 0x801F579C { f_801f5730(n); return; }
-    if v_pc >= 0x801F57B0 && v_pc <= 0x801F5854 { f_801f57b0(n); return; }
-    if v_pc >= 0x801F5864 && v_pc <= 0x801F58E8 { f_801f5864(n); return; }
-    if v_pc >= 0x801F58F4 && v_pc <= 0x801F594C { f_801f58f4(n); return; }
-    if v_pc >= 0x801F595C && v_pc <= 0x801F59FC { f_801f595c(n); return; }
-    if v_pc >= 0x801F5A04 && v_pc <= 0x801F5A50 { f_801f5a04(n); return; }
-    if v_pc >= 0x801F5A5C && v_pc <= 0x801F5AC4 { f_801f5a5c(n); return; }
-    if v_pc >= 0x801F5AD4 && v_pc <= 0x801F5B3C { f_801f5ad4(n); return; }
-    if v_pc >= 0x801F5B44 && v_pc <= 0x801F5BB4 { f_801f5b44(n); return; }
-    if v_pc >= 0x801F5BC0 && v_pc <= 0x801F5C68 { f_801f5bc0(n); return; }
-    if v_pc >= 0x801F5C70 && v_pc <= 0x801F5CFC { f_801f5c70(n); return; }
-    if v_pc >= 0x801F5D10 && v_pc <= 0x801F5D94 { f_801f5d10(n); return; }
-    if v_pc >= 0x801F5DA4 && v_pc <= 0x801F5E30 { f_801f5da4(n); return; }
-    if v_pc >= 0x801F5E4C && v_pc <= 0x801F5EE8 { f_801f5e4c(n); return; }
-    if v_pc >= 0x801F5EFC && v_pc <= 0x801F5F74 { f_801f5efc(n); return; }
-    if v_pc >= 0x801F5F80 && v_pc <= 0x801F5FFC { f_801f5f80(n); return; }
-    n.on_uncompiled();
+    loop {
+        let v_pc = n.pc;
+        if v_pc < 0x801F4FBC {
+            if v_pc < 0x801F4768 {
+                if v_pc < 0x801F4374 {
+                    if v_pc < 0x801F4190 {
+                        if v_pc >= 0x801F4000 && v_pc <= 0x801F4078 { f_801f4000(n); }
+                        else                         if v_pc >= 0x801F4080 && v_pc <= 0x801F40F8 { f_801f4080(n); }
+                        else                         if v_pc >= 0x801F4110 && v_pc <= 0x801F4110 { f_801f4110(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F4190 && v_pc <= 0x801F4190 { f_801f4190(n); }
+                        else                         if v_pc >= 0x801F4210 && v_pc <= 0x801F4210 { f_801f4210(n); }
+                        else                         if v_pc >= 0x801F4290 && v_pc <= 0x801F4290 { f_801f4290(n); }
+                        else                         if v_pc >= 0x801F4310 && v_pc <= 0x801F4354 { f_801f4310(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                } else {
+                    if v_pc < 0x801F4548 {
+                        if v_pc >= 0x801F4374 && v_pc <= 0x801F43F4 { f_801f4374(n); }
+                        else                         if v_pc >= 0x801F4410 && v_pc <= 0x801F4480 { f_801f4410(n); }
+                        else                         if v_pc >= 0x801F4488 && v_pc <= 0x801F4488 { f_801f4488(n); }
+                        else                         if v_pc >= 0x801F44C8 && v_pc <= 0x801F44C8 { f_801f44c8(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F4548 && v_pc <= 0x801F4548 { f_801f4548(n); }
+                        else                         if v_pc >= 0x801F45C8 && v_pc <= 0x801F4630 { f_801f45c8(n); }
+                        else                         if v_pc >= 0x801F4668 && v_pc <= 0x801F46F4 { f_801f4668(n); }
+                        else                         if v_pc >= 0x801F46FC && v_pc <= 0x801F4760 { f_801f46fc(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                }
+            } else {
+                if v_pc < 0x801F4AFC {
+                    if v_pc < 0x801F48F8 {
+                        if v_pc >= 0x801F4768 && v_pc <= 0x801F47E0 { f_801f4768(n); }
+                        else                         if v_pc >= 0x801F47E8 && v_pc <= 0x801F4860 { f_801f47e8(n); }
+                        else                         if v_pc >= 0x801F4878 && v_pc <= 0x801F4898 { f_801f4878(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F48F8 && v_pc <= 0x801F4918 { f_801f48f8(n); }
+                        else                         if v_pc >= 0x801F4960 && v_pc <= 0x801F49DC { f_801f4960(n); }
+                        else                         if v_pc >= 0x801F49E4 && v_pc <= 0x801F49E4 { f_801f49e4(n); }
+                        else                         if v_pc >= 0x801F4A64 && v_pc <= 0x801F4AF4 { f_801f4a64(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                } else {
+                    if v_pc < 0x801F4D24 {
+                        if v_pc >= 0x801F4AFC && v_pc <= 0x801F4B70 { f_801f4afc(n); }
+                        else                         if v_pc >= 0x801F4B78 && v_pc <= 0x801F4BEC { f_801f4b78(n); }
+                        else                         if v_pc >= 0x801F4BF0 && v_pc <= 0x801F4C3C { f_801f4bf0(n); }
+                        else                         if v_pc >= 0x801F4C80 && v_pc <= 0x801F4D00 { f_801f4c80(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F4D24 && v_pc <= 0x801F4D9C { f_801f4d24(n); }
+                        else                         if v_pc >= 0x801F4DD0 && v_pc <= 0x801F4E60 { f_801f4dd0(n); }
+                        else                         if v_pc >= 0x801F4E70 && v_pc <= 0x801F4EF8 { f_801f4e70(n); }
+                        else                         if v_pc >= 0x801F4F1C && v_pc <= 0x801F4FA8 { f_801f4f1c(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                }
+            }
+        } else {
+            if v_pc < 0x801F5730 {
+                if v_pc < 0x801F5350 {
+                    if v_pc < 0x801F513C {
+                        if v_pc >= 0x801F4FBC && v_pc <= 0x801F4FBC { f_801f4fbc(n); }
+                        else                         if v_pc >= 0x801F503C && v_pc <= 0x801F503C { f_801f503c(n); }
+                        else                         if v_pc >= 0x801F50BC && v_pc <= 0x801F50BC { f_801f50bc(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F513C && v_pc <= 0x801F51BC { f_801f513c(n); }
+                        else                         if v_pc >= 0x801F51C8 && v_pc <= 0x801F51C8 { f_801f51c8(n); }
+                        else                         if v_pc >= 0x801F5248 && v_pc <= 0x801F5248 { f_801f5248(n); }
+                        else                         if v_pc >= 0x801F52C8 && v_pc <= 0x801F5348 { f_801f52c8(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                } else {
+                    if v_pc < 0x801F5534 {
+                        if v_pc >= 0x801F5350 && v_pc <= 0x801F53A8 { f_801f5350(n); }
+                        else                         if v_pc >= 0x801F53B4 && v_pc <= 0x801F53B4 { f_801f53b4(n); }
+                        else                         if v_pc >= 0x801F5434 && v_pc <= 0x801F5434 { f_801f5434(n); }
+                        else                         if v_pc >= 0x801F54B4 && v_pc <= 0x801F54B4 { f_801f54b4(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F5534 && v_pc <= 0x801F55B4 { f_801f5534(n); }
+                        else                         if v_pc >= 0x801F55D8 && v_pc <= 0x801F564C { f_801f55d8(n); }
+                        else                         if v_pc >= 0x801F5678 && v_pc <= 0x801F56C8 { f_801f5678(n); }
+                        else                         if v_pc >= 0x801F56CC && v_pc <= 0x801F56CC { f_801f56cc(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                }
+            } else {
+                if v_pc < 0x801F5B44 {
+                    if v_pc < 0x801F595C {
+                        if v_pc >= 0x801F5730 && v_pc <= 0x801F579C { f_801f5730(n); }
+                        else                         if v_pc >= 0x801F57B0 && v_pc <= 0x801F5854 { f_801f57b0(n); }
+                        else                         if v_pc >= 0x801F5864 && v_pc <= 0x801F58E8 { f_801f5864(n); }
+                        else                         if v_pc >= 0x801F58F4 && v_pc <= 0x801F594C { f_801f58f4(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F595C && v_pc <= 0x801F59FC { f_801f595c(n); }
+                        else                         if v_pc >= 0x801F5A04 && v_pc <= 0x801F5A50 { f_801f5a04(n); }
+                        else                         if v_pc >= 0x801F5A5C && v_pc <= 0x801F5AC4 { f_801f5a5c(n); }
+                        else                         if v_pc >= 0x801F5AD4 && v_pc <= 0x801F5B3C { f_801f5ad4(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                } else {
+                    if v_pc < 0x801F5DA4 {
+                        if v_pc >= 0x801F5B44 && v_pc <= 0x801F5BB4 { f_801f5b44(n); }
+                        else                         if v_pc >= 0x801F5BC0 && v_pc <= 0x801F5C68 { f_801f5bc0(n); }
+                        else                         if v_pc >= 0x801F5C70 && v_pc <= 0x801F5CFC { f_801f5c70(n); }
+                        else                         if v_pc >= 0x801F5D10 && v_pc <= 0x801F5D94 { f_801f5d10(n); }
+                        else { n.on_uncompiled(); return; }
+                    } else {
+                        if v_pc >= 0x801F5DA4 && v_pc <= 0x801F5E30 { f_801f5da4(n); }
+                        else                         if v_pc >= 0x801F5E4C && v_pc <= 0x801F5EE8 { f_801f5e4c(n); }
+                        else                         if v_pc >= 0x801F5EFC && v_pc <= 0x801F5F74 { f_801f5efc(n); }
+                        else                         if v_pc >= 0x801F5F80 && v_pc <= 0x801F5FFC { f_801f5f80(n); }
+                        else { n.on_uncompiled(); return; }
+                    }
+                }
+            }
+        }
+        if n.cycles >= n.next_event || n.irq_check || n.halted { return; }
+        let nxt = n.pc;
+        if nxt < 0x801F4000 || nxt > 0x801F5FFC { return; }
+    }
 }
 
 pub fn f_801f4000(n: &mut N64) {

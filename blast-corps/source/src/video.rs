@@ -96,15 +96,40 @@ pub fn render_n64_rgba(n64: &N64, out: &mut Vec<u8>) -> (u32, u32) {
                 out.resize(need, 0u8);
             }
             let total = (w as usize) * (h as usize);
-            let mut i = 0usize;
-            while i < total {
-                let b = u32::to_le_bytes(slot.pixels[i]);
-                let o = i * 4;
-                out[o] = b[0];
-                out[o + 1] = b[1];
-                out[o + 2] = b[2];
-                out[o + 3] = b[3];
-                i += 1;
+            let src = &slot.pixels[..total];
+            let mut src_chunks = src.chunks_exact(8);
+            let mut dst_chunks = out.chunks_exact_mut(32);
+            loop {
+                let s = match src_chunks.next() {
+                    Some(v) => v,
+                    None => break,
+                };
+                let d = match dst_chunks.next() {
+                    Some(v) => v,
+                    None => break,
+                };
+                d[0..4].copy_from_slice(&u32::to_le_bytes(s[0]));
+                d[4..8].copy_from_slice(&u32::to_le_bytes(s[1]));
+                d[8..12].copy_from_slice(&u32::to_le_bytes(s[2]));
+                d[12..16].copy_from_slice(&u32::to_le_bytes(s[3]));
+                d[16..20].copy_from_slice(&u32::to_le_bytes(s[4]));
+                d[20..24].copy_from_slice(&u32::to_le_bytes(s[5]));
+                d[24..28].copy_from_slice(&u32::to_le_bytes(s[6]));
+                d[28..32].copy_from_slice(&u32::to_le_bytes(s[7]));
+            }
+            let rem_s = src_chunks.remainder();
+            let rem_d = dst_chunks.into_remainder();
+            let mut k = 0usize;
+            while k < rem_s.len() {
+                let b = u32::to_le_bytes(rem_s[k]);
+                let o = k * 4;
+                if o + 4 <= rem_d.len() {
+                    rem_d[o] = b[0];
+                    rem_d[o + 1] = b[1];
+                    rem_d[o + 2] = b[2];
+                    rem_d[o + 3] = b[3];
+                }
+                k += 1;
             }
             return (w, h);
         }

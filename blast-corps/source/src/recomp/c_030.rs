@@ -4,20 +4,37 @@
 use crate::n64::N64;
 
 pub fn dispatch(n: &mut N64) {
-    let v_pc = n.pc;
-    if v_pc >= 0x80222000 && v_pc <= 0x80222098 { f_80222000(n); return; }
-    if v_pc >= 0x802220A8 && v_pc <= 0x80222150 { f_802220a8(n); return; }
-    if v_pc >= 0x8022215C && v_pc <= 0x802221F0 { f_8022215c(n); return; }
-    if v_pc >= 0x80222200 && v_pc <= 0x802222A4 { f_80222200(n); return; }
-    if v_pc >= 0x802222AC && v_pc <= 0x80222328 { f_802222ac(n); return; }
-    if v_pc >= 0x80222358 && v_pc <= 0x802223C0 { f_80222358(n); return; }
-    if v_pc >= 0x802223E4 && v_pc <= 0x80222454 { f_802223e4(n); return; }
-    if v_pc >= 0x80222470 && v_pc <= 0x8022250C { f_80222470(n); return; }
-    if v_pc >= 0x80222520 && v_pc <= 0x802225A8 { f_80222520(n); return; }
-    if v_pc >= 0x802225B0 && v_pc <= 0x8022264C { f_802225b0(n); return; }
-    if v_pc >= 0x80222658 && v_pc <= 0x802226E4 { f_80222658(n); return; }
-    if v_pc >= 0x80222700 && v_pc <= 0x80222720 { f_80222700(n); return; }
-    n.on_uncompiled();
+    loop {
+        let v_pc = n.pc;
+        if v_pc < 0x802223E4 {
+            if v_pc < 0x80222200 {
+                if v_pc >= 0x80222000 && v_pc <= 0x80222098 { f_80222000(n); }
+                else                 if v_pc >= 0x802220A8 && v_pc <= 0x80222150 { f_802220a8(n); }
+                else                 if v_pc >= 0x8022215C && v_pc <= 0x802221F0 { f_8022215c(n); }
+                else { n.on_uncompiled(); return; }
+            } else {
+                if v_pc >= 0x80222200 && v_pc <= 0x802222A4 { f_80222200(n); }
+                else                 if v_pc >= 0x802222AC && v_pc <= 0x80222328 { f_802222ac(n); }
+                else                 if v_pc >= 0x80222358 && v_pc <= 0x802223C0 { f_80222358(n); }
+                else { n.on_uncompiled(); return; }
+            }
+        } else {
+            if v_pc < 0x802225B0 {
+                if v_pc >= 0x802223E4 && v_pc <= 0x80222454 { f_802223e4(n); }
+                else                 if v_pc >= 0x80222470 && v_pc <= 0x8022250C { f_80222470(n); }
+                else                 if v_pc >= 0x80222520 && v_pc <= 0x802225A8 { f_80222520(n); }
+                else { n.on_uncompiled(); return; }
+            } else {
+                if v_pc >= 0x802225B0 && v_pc <= 0x8022264C { f_802225b0(n); }
+                else                 if v_pc >= 0x80222658 && v_pc <= 0x802226E4 { f_80222658(n); }
+                else                 if v_pc >= 0x80222700 && v_pc <= 0x80222720 { f_80222700(n); }
+                else { n.on_uncompiled(); return; }
+            }
+        }
+        if n.cycles >= n.next_event || n.irq_check || n.halted { return; }
+        let nxt = n.pc;
+        if nxt < 0x80222000 || nxt > 0x80222720 { return; }
+    }
 }
 
 pub fn f_80222000(n: &mut N64) {

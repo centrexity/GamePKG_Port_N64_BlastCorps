@@ -13,6 +13,7 @@ use rsp_audio::RspAudio;
 use rsp_gfx::RspGfx;
 
 pub const RDRAM_SIZE: usize = 8 * 1024 * 1024; // 8 MiB backing (4 MiB reported via osMemSize)
+const RDRAM_SIZE_U32: u32 = RDRAM_SIZE as u32;
 pub const CPU_HZ: u64 = 93_750_000;
 pub const NTSC_FPS: u64 = 60;
 pub const CYCLES_PER_FRAME: u64 = CPU_HZ / NTSC_FPS; // 1,562,500 cycles per 60 Hz frame
@@ -79,6 +80,7 @@ pub struct N64 {
     pub frame_start_cycles: u64,
     pub vi_intr_fired_this_frame: bool,
     pub total_frames: u64,
+    pub irq_check: bool,
     pub halted: bool,
     pub uncompiled_pc: u32,
     pub uncompiled_hits: u64,
@@ -86,8 +88,8 @@ pub struct N64 {
     pub gfx_tasks_last_frame: u32,
     pub aud_tasks_last_frame: u32,
 
-    // Memory & ROM
-    pub rdram: Vec<u8>,
+    // Memory & ROM (fixed-size 8 MiB boxed array eliminates slice bounds checks on masked access)
+    pub rdram: Box<[u8; RDRAM_SIZE]>,
     pub rom: Vec<u8>,
 
     // Hardware peripherals & HLE RSP/RDP
@@ -99,8 +101,12 @@ pub struct N64 {
 
 impl N64 {
     pub fn new(rom: Vec<u8>, render_scale: u32) -> N64 {
-        let mut rdram = Vec::new();
-        rdram.resize(RDRAM_SIZE, 0u8);
+        let mut rdram_vec = Vec::with_capacity(RDRAM_SIZE);
+        rdram_vec.resize(RDRAM_SIZE, 0u8);
+        let mut rdram: Box<[u8; RDRAM_SIZE]> = match rdram_vec.into_boxed_slice().try_into() {
+            Ok(b) => b,
+            Err(_) => loop {},
+        };
 
         // Simulate N64 IPL3 (CIC-NUS-6102) boot copy:
         // Header boot address = 0x8021_ED00 -> physical 0x0021_ED00.
@@ -114,20 +120,21 @@ impl N64 {
         let copy_len = (1024 * 1024usize)
             .min(rom.len().saturating_sub(0x1000))
             .min(RDRAM_SIZE.saturating_sub(phys_boot));
-        if copy_len > 0 {
-            rdram[phys_boot..phys_boot + copy_len]
-                .copy_from_slice(&rom[0x1000..0x1000 + copy_len]);
+        let mut ci = 0usize;
+        while ci < copy_len {
+            rdram[phys_boot + ci] = rom[0x1000 + ci];
+            ci += 1;
         }
 
         // Standard N64 IPL3 OS globals at 0x8000_0300..0x8000_031C
-        write_be32(&mut rdram, 0x0300, 1); // osTvType = NTSC
-        write_be32(&mut rdram, 0x0304, 0); // osRomType = Cartridge
-        write_be32(&mut rdram, 0x0308, 0xB000_0000); // osRomBase
-        write_be32(&mut rdram, 0x030C, 0); // osResetType = Cold
-        write_be32(&mut rdram, 0x0310, 0x0000_003F); // osCicId = 6102
-        write_be32(&mut rdram, 0x0314, 0); // osVersion
-        write_be32(&mut rdram, 0x0318, 0x0040_0000); // osMemSize = 4 MiB
-        write_be32(&mut rdram, 0x031C, 0); // osAppNMIBuffer
+        write_be32(&mut *rdram, 0x0300, 1); // osTvType = NTSC
+        write_be32(&mut *rdram, 0x0304, 0); // osRomType = Cartridge
+        write_be32(&mut *rdram, 0x0308, 0xB000_0000); // osRomBase
+        write_be32(&mut *rdram, 0x030C, 0); // osResetType = Cold
+        write_be32(&mut *rdram, 0x0310, 0x0000_003F); // osCicId = 6102
+        write_be32(&mut *rdram, 0x0314, 0); // osVersion
+        write_be32(&mut *rdram, 0x0318, 0x0040_0000); // osMemSize = 4 MiB
+        write_be32(&mut *rdram, 0x031C, 0); // osAppNMIBuffer
 
         let mut r = [0u64; 32];
         // CIC-6102 post-IPL3 register state
@@ -177,6 +184,7 @@ impl N64 {
             frame_start_cycles: 0,
             vi_intr_fired_this_frame: false,
             total_frames: 0,
+            irq_check: false,
             halted: false,
             uncompiled_pc: 0,
             uncompiled_hits: 0,
@@ -256,7 +264,7 @@ impl N64 {
                 self.hw.mi_intr |= hw::MI_INTR_DP;
                 self.update_mi_irq();
             }
-            if self.hw.ai_advance(self.cycles, &self.rdram) {
+            if self.hw.ai_advance(self.cycles, &*self.rdram) {
                 self.update_mi_irq();
             }
 
@@ -279,24 +287,28 @@ impl N64 {
             }
             self.next_event = next;
 
-            // 4. Execute statically compiled VR4300 basic blocks!
-            let prev_cycles = self.cycles;
-            self.dispatch_calls_last_frame += 1;
-            crate::recomp::dispatch(self);
-            self.r[0] = 0;
-
-            // Ensure progress if a block exited cleanly without advancing cycles
-            if self.cycles == prev_cycles {
-                self.cycles += 1;
+            // 4. Execute statically compiled VR4300 basic blocks continuously until next event or IRQ change!
+            self.irq_check = false;
+            while self.cycles < self.next_event && !self.irq_check && !self.halted {
+                let prev_cycles = self.cycles;
+                self.dispatch_calls_last_frame += 1;
+                crate::recomp::dispatch(self);
+                if self.cycles == prev_cycles {
+                    self.cycles += 1;
+                }
+                iter_guard += 1;
+                if iter_guard > 2_000_000 {
+                    break;
+                }
             }
-            iter_guard += 1;
+            self.r[0] = 0;
             if iter_guard > 2_000_000 {
                 break;
             }
         }
 
         // Flush any remaining AI audio due at frame end
-        if self.hw.ai_advance(self.cycles, &self.rdram) {
+        if self.hw.ai_advance(self.cycles, &*self.rdram) {
             self.update_mi_irq();
         }
         self.total_frames += 1;
@@ -334,8 +346,8 @@ impl N64 {
     // `osInitialize` without any runtime opcode decoding.
     pub fn dispatch_exception_vector(&mut self, v_pc: u32) {
         let off = (v_pc & 0x1FF) as usize;
-        let w0 = read_be32(&self.rdram, off);
-        let w1 = read_be32(&self.rdram, off + 4);
+        let w0 = read_be32(&*self.rdram, off);
+        let w1 = read_be32(&*self.rdram, off + 4);
         let target = if w0 == 0x3C1A_802E && w1 == 0x275A_BA70 {
             HD_EXC_HANDLER
         } else if w0 == 0x3C1A_8022 && w1 == 0x275A_1040 {
@@ -418,14 +430,17 @@ impl N64 {
                 self.cop0[11] = val as u64;
                 self.cop0[13] &= !(1 << 15); // Writing Compare clears IP7
                 self.reschedule_compare(cyc);
+                self.irq_check = true;
             }
             12 => {
                 self.cop0[12] = val as u64;
+                self.irq_check = true;
             }
             13 => {
                 // Only software interrupt bits IP0/IP1 (bits 8..9) are writable
                 let mask = 0x300u64;
                 self.cop0[13] = (self.cop0[13] & !mask) | ((val as u64) & mask);
+                self.irq_check = true;
             }
             _ => {
                 self.cop0[rd & 31] = val as i32 as i64 as u64;
@@ -493,6 +508,7 @@ impl N64 {
             self.cop0[12] = (status & !2) as u64; // Clear EXL
         }
         self.ll_bit = false;
+        self.irq_check = true;
     }
 
     // -----------------------------------------------------------------------
@@ -674,16 +690,16 @@ impl N64 {
         }
     }
     fn f32_from_u32(v: u32) -> f32 {
-        f32::from_be_bytes(u32::to_be_bytes(v))
+        f32::from_le_bytes(u32::to_le_bytes(v))
     }
     fn f32_to_u32(v: f32) -> u32 {
-        u32::from_be_bytes(f32::to_be_bytes(v))
+        u32::from_le_bytes(f32::to_le_bytes(v))
     }
     fn f64_from_u64(v: u64) -> f64 {
-        f64::from_be_bytes(u64::to_be_bytes(v))
+        f64::from_le_bytes(u64::to_le_bytes(v))
     }
     fn f64_to_u64(v: f64) -> u64 {
-        u64::from_be_bytes(f64::to_be_bytes(v))
+        u64::from_le_bytes(f64::to_le_bytes(v))
     }
 
     pub fn fpu_s(&mut self, fn_code: u32, fd: usize, fsrc: usize, ft: usize) {
@@ -846,18 +862,27 @@ impl N64 {
         }
     }
     pub fn r8(&self, va: u32) -> u8 {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            return self.rdram[(off & 0x007F_FFFF) as usize];
+        }
         let pa = self.virt_to_phys(va);
-        if (pa as usize) < RDRAM_SIZE {
-            return self.rdram[pa as usize];
+        if pa < RDRAM_SIZE_U32 {
+            return self.rdram[(pa & 0x007F_FFFF) as usize];
         }
         let w = self.read_mmio32(pa & !3);
         let shift = (3 - (pa & 3)) * 8;
         ((w >> shift) & 0xFF) as u8
     }
     pub fn r16(&self, va: u32) -> u16 {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFFE) as usize;
+            return u16::from_be_bytes([self.rdram[p], self.rdram[p + 1]]);
+        }
         let pa = self.virt_to_phys(va) & !1;
-        if (pa as usize) + 1 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFFE) as usize;
             return u16::from_be_bytes([self.rdram[p], self.rdram[p + 1]]);
         }
         let w = self.read_mmio32(pa & !3);
@@ -868,9 +893,19 @@ impl N64 {
         }
     }
     pub fn r32(&self, va: u32) -> u32 {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFFC) as usize;
+            return u32::from_be_bytes([
+                self.rdram[p],
+                self.rdram[p + 1],
+                self.rdram[p + 2],
+                self.rdram[p + 3],
+            ]);
+        }
         let pa = self.virt_to_phys(va) & !3;
-        if (pa as usize) + 3 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFFC) as usize;
             return u32::from_be_bytes([
                 self.rdram[p],
                 self.rdram[p + 1],
@@ -881,9 +916,23 @@ impl N64 {
         self.read_mmio32(pa)
     }
     pub fn r64(&self, va: u32) -> u64 {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFF8) as usize;
+            return u64::from_be_bytes([
+                self.rdram[p],
+                self.rdram[p + 1],
+                self.rdram[p + 2],
+                self.rdram[p + 3],
+                self.rdram[p + 4],
+                self.rdram[p + 5],
+                self.rdram[p + 6],
+                self.rdram[p + 7],
+            ]);
+        }
         let pa = self.virt_to_phys(va) & !7;
-        if (pa as usize) + 7 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFF8) as usize;
             return u64::from_be_bytes([
                 self.rdram[p],
                 self.rdram[p + 1],
@@ -900,9 +949,14 @@ impl N64 {
         (hi << 32) | lo
     }
     pub fn w8(&mut self, va: u32, v: u8) {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            self.rdram[(off & 0x007F_FFFF) as usize] = v;
+            return;
+        }
         let pa = self.virt_to_phys(va);
-        if (pa as usize) < RDRAM_SIZE {
-            self.rdram[pa as usize] = v;
+        if pa < RDRAM_SIZE_U32 {
+            self.rdram[(pa & 0x007F_FFFF) as usize] = v;
             return;
         }
         if pa >= 0x1FC0_07C0 && pa < 0x1FC0_0800 {
@@ -921,9 +975,17 @@ impl N64 {
         self.write_mmio32(pa & !3, (v as u32) << shift);
     }
     pub fn w16(&mut self, va: u32, v: u16) {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFFE) as usize;
+            let b = u16::to_be_bytes(v);
+            self.rdram[p] = b[0];
+            self.rdram[p + 1] = b[1];
+            return;
+        }
         let pa = self.virt_to_phys(va) & !1;
-        if (pa as usize) + 1 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFFE) as usize;
             let b = u16::to_be_bytes(v);
             self.rdram[p] = b[0];
             self.rdram[p + 1] = b[1];
@@ -947,9 +1009,19 @@ impl N64 {
         self.write_mmio32(pa & !3, (v as u32) << shift);
     }
     pub fn w32(&mut self, va: u32, v: u32) {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFFC) as usize;
+            let b = u32::to_be_bytes(v);
+            self.rdram[p] = b[0];
+            self.rdram[p + 1] = b[1];
+            self.rdram[p + 2] = b[2];
+            self.rdram[p + 3] = b[3];
+            return;
+        }
         let pa = self.virt_to_phys(va) & !3;
-        if (pa as usize) + 3 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFFC) as usize;
             let b = u32::to_be_bytes(v);
             self.rdram[p] = b[0];
             self.rdram[p + 1] = b[1];
@@ -960,9 +1032,23 @@ impl N64 {
         self.write_mmio32(pa, v);
     }
     pub fn w64(&mut self, va: u32, v: u64) {
+        let off = va.wrapping_sub(0x8000_0000);
+        if off < RDRAM_SIZE_U32 {
+            let p = (off & 0x007F_FFF8) as usize;
+            let b = u64::to_be_bytes(v);
+            self.rdram[p] = b[0];
+            self.rdram[p + 1] = b[1];
+            self.rdram[p + 2] = b[2];
+            self.rdram[p + 3] = b[3];
+            self.rdram[p + 4] = b[4];
+            self.rdram[p + 5] = b[5];
+            self.rdram[p + 6] = b[6];
+            self.rdram[p + 7] = b[7];
+            return;
+        }
         let pa = self.virt_to_phys(va) & !7;
-        if (pa as usize) + 7 < RDRAM_SIZE {
-            let p = pa as usize;
+        if pa < RDRAM_SIZE_U32 {
+            let p = (pa & 0x007F_FFF8) as usize;
             let b = u64::to_be_bytes(v);
             self.rdram[p] = b[0];
             self.rdram[p + 1] = b[1];
@@ -1075,11 +1161,12 @@ impl N64 {
     }
 
     fn write_mmio32(&mut self, pa: u32, val: u32) {
-        let sp_started = self.hw.write32(pa, val, &mut self.rdram, &self.rom, self.cycles);
+        let sp_started = self.hw.write32(pa, val, &mut *self.rdram, &self.rom, self.cycles);
         if sp_started {
             self.execute_rsp_task();
         }
         self.update_mi_irq();
+        self.irq_check = true;
     }
 
     fn execute_rsp_task(&mut self) {
@@ -1097,7 +1184,7 @@ impl N64 {
                 self.rsp_gfx.run_task(
                     data_ptr,
                     data_size,
-                    &mut self.rdram,
+                    &mut *self.rdram,
                     &mut self.rdp,
                 );
                 let task_tris = (self.rdp.tris_last_frame - prev_tris) as u64;
@@ -1128,7 +1215,7 @@ impl N64 {
                 self.rsp_audio.run_task(
                     data_ptr,
                     data_size,
-                    &mut self.rdram,
+                    &mut *self.rdram,
                 );
                 self.hw.sp_status |= hw::SP_STATUS_HALT | hw::SP_STATUS_BROKE | hw::SP_STATUS_SIG2;
                 self.hw.sp_status &= !hw::SP_STATUS_SIG1;

@@ -195,6 +195,10 @@ impl RspAudio {
     fn cmd_clearbuff(&mut self, w0: u32, w1: u32) {
         let dst = (w0 & 0xFFFF) as usize;
         let len = (w1 & 0xFFFF) as usize;
+        if dst + len <= self.dmem.len() {
+            self.dmem[dst..dst + len].fill(0);
+            return;
+        }
         let mut i = 0usize;
         while i < len {
             self.dmem[(dst + i) & 0xFFFF] = 0;
@@ -207,6 +211,10 @@ impl RspAudio {
         let dst = ((w1 >> 16) & 0xFFFF) as usize;
         let len = (w1 & 0xFFFF) as usize;
         if len == 0 {
+            return;
+        }
+        if src + len <= self.dmem.len() && dst + len <= self.dmem.len() {
+            self.dmem.copy_within(src..src + len, dst);
             return;
         }
         let mut tmp = Vec::with_capacity(len);
@@ -226,6 +234,14 @@ impl RspAudio {
         let src = self.seg_to_phys(w1) as usize;
         let dst = self.in_buf;
         let len = self.count;
+        if dst + len <= self.dmem.len() && src + len <= rdram.len() {
+            let mut i = 0usize;
+            while i < len {
+                self.dmem[dst + i] = rdram[src + i];
+                i += 1;
+            }
+            return;
+        }
         let mut i = 0usize;
         while i < len {
             self.dmem[(dst + i) & 0xFFFF] = if src + i < rdram.len() { rdram[src + i] } else { 0 };
@@ -237,6 +253,14 @@ impl RspAudio {
         let dst = self.seg_to_phys(w1) as usize;
         let src = self.out_buf;
         let len = self.count;
+        if src + len <= self.dmem.len() && dst + len <= rdram.len() {
+            let mut i = 0usize;
+            while i < len {
+                rdram[dst + i] = self.dmem[src + i];
+                i += 1;
+            }
+            return;
+        }
         let mut i = 0usize;
         while i < len {
             if dst + i < rdram.len() {

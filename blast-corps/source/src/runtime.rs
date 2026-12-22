@@ -147,6 +147,16 @@ pub fn game_main() {
     let mut fps_frames = 0u32;
     let mut fps_display = 60u32;
 
+    // Retained Vulkan image handles: skip CPU framebuffer copy & GPU re-upload when displayed VI slot is unchanged!
+    let mut cached_frame_img: u64 = 0;
+    let mut cached_vi_origin: u32 = u32::MAX;
+    let mut cached_vi_status: u32 = u32::MAX;
+    let mut cached_slot_seq: u64 = u64::MAX;
+    let mut cached_int_w: u32 = 320 * render_scale;
+    let mut cached_int_h: u32 = 240 * render_scale;
+    let mut cached_ov_img: u64 = 0;
+    let mut ov_refresh_counter: u32 = 0;
+
     loop {
         let ws = match gamepkg::window_state() {
             Ok(v) => v,
@@ -160,6 +170,11 @@ pub fn game_main() {
         if inp.toggle_stats {
             stats_visible = !stats_visible;
             settings_dirty = true;
+            ov_refresh_counter = 0;
+            if !stats_visible && cached_ov_img != 0 {
+                let _ = gamepkg::image_release(cached_ov_img);
+                cached_ov_img = 0;
+            }
         }
         if inp.toggle_fullscreen {
             crate::native::flip_fullscreen();
@@ -184,7 +199,32 @@ pub fn game_main() {
             audio_out.submit_stereo(machine.hw.ai_sample_rate, &machine.hw.ai_pcm_out);
         }
 
-        let (int_w, int_h) = crate::video::render_n64_rgba(&machine, &mut rgba_buf);
+        // Only re-extract & upload the Vulkan frame texture when the displayed VI slot actually updated
+        // (or when falling back to direct RDRAM VI output without a matching RDP slot).
+        let active_slot_seq = match machine.rdp.find_slot_for_vi(machine.hw.vi_origin) {
+            Some(s) => s.dirty_frame,
+            None => 0,
+        };
+        let need_upload = cached_frame_img == 0
+            || active_slot_seq == 0
+            || active_slot_seq != cached_slot_seq
+            || machine.hw.vi_origin != cached_vi_origin
+            || machine.hw.vi_status != cached_vi_status;
+
+        if need_upload {
+            let (int_w, int_h) = crate::video::render_n64_rgba(&machine, &mut rgba_buf);
+            if let Ok(new_img) = gamepkg::image_create(int_w, int_h, &rgba_buf) {
+                if cached_frame_img != 0 {
+                    let _ = gamepkg::image_release(cached_frame_img);
+                }
+                cached_frame_img = new_img;
+                cached_vi_origin = machine.hw.vi_origin;
+                cached_vi_status = machine.hw.vi_status;
+                cached_slot_seq = active_slot_seq;
+                cached_int_w = int_w;
+                cached_int_h = int_h;
+            }
+        }
 
         let work_end_ns = match gamepkg::monotonic() {
             Ok((t, _)) => t,
@@ -201,39 +241,50 @@ pub fn game_main() {
             fps_window_start = work_end_ns;
         }
 
-        if let Ok(frame_img) = gamepkg::image_create(int_w, int_h, &rgba_buf) {
+        if cached_frame_img != 0 {
             let dest_rect = crate::video::fit_aspect_rect(ws.width, ws.height, widescreen);
             let game_draw = gamepkg::ImageDraw {
-                image: frame_img,
+                image: cached_frame_img,
                 rect: dest_rect,
                 linear: linear_filter,
                 shader: None,
             };
 
             if stats_visible {
-                let stats = crate::overlay::OverlayStats {
-                    fps: fps_display,
-                    frame_ms_tenths,
-                    tris: machine.rdp.tris_last_frame,
-                    cmds: machine.rdp.cmds_last_frame,
-                    scale: render_scale,
-                    internal_w: int_w,
-                    internal_h: int_h,
-                    win_w: ws.width,
-                    win_h: ws.height,
-                    audio_hz: machine.hw.ai_sample_rate,
-                    frame: machine.total_frames,
-                };
-                crate::overlay::render_overlay_rgba(&stats, &mut overlay_buf);
-                if let Ok(ov_img) = gamepkg::image_create(
-                    crate::overlay::OVERLAY_W as u32,
-                    crate::overlay::OVERLAY_H as u32,
-                    &overlay_buf,
-                ) {
+                if cached_ov_img == 0 || ov_refresh_counter == 0 {
+                    let stats = crate::overlay::OverlayStats {
+                        fps: fps_display,
+                        frame_ms_tenths,
+                        tris: machine.rdp.tris_last_frame,
+                        cmds: machine.rdp.cmds_last_frame,
+                        scale: render_scale,
+                        internal_w: cached_int_w,
+                        internal_h: cached_int_h,
+                        win_w: ws.width,
+                        win_h: ws.height,
+                        audio_hz: machine.hw.ai_sample_rate,
+                        frame: machine.total_frames,
+                    };
+                    crate::overlay::render_overlay_rgba(&stats, &mut overlay_buf);
+                    if let Ok(ov_img) = gamepkg::image_create(
+                        crate::overlay::OVERLAY_W as u32,
+                        crate::overlay::OVERLAY_H as u32,
+                        &overlay_buf,
+                    ) {
+                        if cached_ov_img != 0 {
+                            let _ = gamepkg::image_release(cached_ov_img);
+                        }
+                        cached_ov_img = ov_img;
+                    }
+                    ov_refresh_counter = 6;
+                } else {
+                    ov_refresh_counter -= 1;
+                }
+                if cached_ov_img != 0 {
                     let draws = [
                         game_draw,
                         gamepkg::ImageDraw {
-                            image: ov_img,
+                            image: cached_ov_img,
                             rect: [
                                 8.0,
                                 8.0,
@@ -245,7 +296,6 @@ pub fn game_main() {
                         },
                     ];
                     let _ = gamepkg::present(0x000000FF, &draws);
-                    let _ = gamepkg::image_release(ov_img);
                 } else {
                     let draws = [game_draw];
                     let _ = gamepkg::present(0x000000FF, &draws);
@@ -254,7 +304,6 @@ pub fn game_main() {
                 let draws = [game_draw];
                 let _ = gamepkg::present(0x000000FF, &draws);
             }
-            let _ = gamepkg::image_release(frame_img);
         }
 
         // Persist dirty settings / EEPROM / Controller Pak cleanly
@@ -290,6 +339,13 @@ pub fn game_main() {
             }
             Err(_) => break,
         }
+    }
+
+    if cached_frame_img != 0 {
+        let _ = gamepkg::image_release(cached_frame_img);
+    }
+    if cached_ov_img != 0 {
+        let _ = gamepkg::image_release(cached_ov_img);
     }
 
     // Final save flush on clean exit (including Alt+F4 and window close)

@@ -1153,6 +1153,46 @@ fn emit_block(b: &Block, fn_blocks: &BTreeSet<u32>, out: &mut String) {
     out.push_str("            }\n");
 }
 
+fn emit_bsearch_dispatch(fns: &[Vec<&Block>], indent: &str, out: &mut String) {
+    if fns.len() <= 4 {
+        for grp in fns {
+            let lo = grp.first().unwrap().start;
+            let hi = grp.last().unwrap().start;
+            out.push_str(&format!(
+                "{}if v_pc >= 0x{:08X} && v_pc <= 0x{:08X} {{ f_{:08x}(n); }}\n",
+                indent, lo, hi, lo
+            ));
+            out.push_str(&format!("{}else ", indent));
+        }
+        out.push_str("{ n.on_uncompiled(); return; }\n");
+        return;
+    }
+    let mid = fns.len() / 2;
+    let pivot = fns[mid].first().unwrap().start;
+    out.push_str(&format!("{}if v_pc < 0x{:08X} {{\n", indent, pivot));
+    let sub = format!("{}    ", indent);
+    emit_bsearch_dispatch(&fns[..mid], &sub, out);
+    out.push_str(&format!("{}}} else {{\n", indent));
+    emit_bsearch_dispatch(&fns[mid..], &sub, out);
+    out.push_str(&format!("{}}}\n", indent));
+}
+
+fn emit_page_dispatch(fns: &[Vec<&Block>], page_lo: u32, page_hi: u32, src: &mut String) {
+    // Keep same-page transitions inside this tight loop with O(log N) binary search!
+    // Exits cleanly whenever PC leaves this 8 KiB page, an event is due, or an IRQ check is requested.
+    src.push_str("pub fn dispatch(n: &mut N64) {\n");
+    src.push_str("    loop {\n");
+    src.push_str("        let v_pc = n.pc;\n");
+    emit_bsearch_dispatch(fns, "        ", src);
+    src.push_str("        if n.cycles >= n.next_event || n.irq_check || n.halted { return; }\n");
+    src.push_str(&format!(
+        "        let nxt = n.pc;\n        if nxt < 0x{:08X} || nxt > 0x{:08X} {{ return; }}\n",
+        page_lo, page_hi
+    ));
+    src.push_str("    }\n");
+    src.push_str("}\n\n");
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     let rom_path = if args.len() >= 2 {
@@ -1258,18 +1298,9 @@ fn main() -> Result<(), String> {
         src.push_str("// Generated offline by dev/src/bin/recompiler.rs. Zero runtime emulation.\n\n");
         src.push_str("use crate::n64::N64;\n\n");
 
-        src.push_str("pub fn dispatch(n: &mut N64) {\n");
-        src.push_str("    let v_pc = n.pc;\n");
-        for grp in &fns {
-            let lo = grp.first().unwrap().start;
-            let hi = grp.last().unwrap().start;
-            src.push_str(&format!(
-                "    if v_pc >= 0x{:08X} && v_pc <= 0x{:08X} {{ f_{:08x}(n); return; }}\n",
-                lo, hi, lo
-            ));
-        }
-        src.push_str("    n.on_uncompiled();\n");
-        src.push_str("}\n\n");
+        let page_lo = fns.first().unwrap().first().unwrap().start;
+        let page_hi = fns.last().unwrap().last().unwrap().start;
+        emit_page_dispatch(&fns, page_lo, page_hi, &mut src);
 
         for grp in &fns {
             let fn_start = grp.first().unwrap().start;

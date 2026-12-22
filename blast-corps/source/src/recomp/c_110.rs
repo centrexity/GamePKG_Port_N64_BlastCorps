@@ -4,13 +4,22 @@
 use crate::n64::N64;
 
 pub fn dispatch(n: &mut N64) {
-    let v_pc = n.pc;
-    if v_pc >= 0x802C2008 && v_pc <= 0x802C208C { f_802c2008(n); return; }
-    if v_pc >= 0x802C209C && v_pc <= 0x802C20A4 { f_802c209c(n); return; }
-    if v_pc >= 0x802C2124 && v_pc <= 0x802C236C { f_802c2124(n); return; }
-    if v_pc >= 0x802C2390 && v_pc <= 0x802C3FC8 { f_802c2390(n); return; }
-    if v_pc >= 0x802C3FD0 && v_pc <= 0x802C3FFC { f_802c3fd0(n); return; }
-    n.on_uncompiled();
+    loop {
+        let v_pc = n.pc;
+        if v_pc < 0x802C2124 {
+            if v_pc >= 0x802C2008 && v_pc <= 0x802C208C { f_802c2008(n); }
+            else             if v_pc >= 0x802C209C && v_pc <= 0x802C20A4 { f_802c209c(n); }
+            else { n.on_uncompiled(); return; }
+        } else {
+            if v_pc >= 0x802C2124 && v_pc <= 0x802C236C { f_802c2124(n); }
+            else             if v_pc >= 0x802C2390 && v_pc <= 0x802C3FC8 { f_802c2390(n); }
+            else             if v_pc >= 0x802C3FD0 && v_pc <= 0x802C3FFC { f_802c3fd0(n); }
+            else { n.on_uncompiled(); return; }
+        }
+        if n.cycles >= n.next_event || n.irq_check || n.halted { return; }
+        let nxt = n.pc;
+        if nxt < 0x802C2008 || nxt > 0x802C3FFC { return; }
+    }
 }
 
 pub fn f_802c2008(n: &mut N64) {

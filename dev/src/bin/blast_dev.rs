@@ -117,6 +117,10 @@ fn main() {
     let mut rgba = Vec::new();
     let mut total_audio_samples = 0u64;
     let mut nonzero_audio_samples = 0u64;
+    let mut run_frame_secs = 0.0f64;
+    let mut video_secs = 0.0f64;
+    let mut worst_60_ms = 0.0f64;
+    let mut win_start = Instant::now();
 
     let t0 = Instant::now();
     for f in 1..=frames {
@@ -147,7 +151,13 @@ fn main() {
             pad.stick_x = if (f / 40) % 2 == 0 { 30 } else { -30 };
         }
         n64.set_pad(pad);
+        let tf0 = Instant::now();
         n64.run_frame();
+        let tf1 = Instant::now();
+        let (w, h) = render_n64_rgba(&n64, &mut rgba);
+        let tf2 = Instant::now();
+        run_frame_secs += (tf1 - tf0).as_secs_f64();
+        video_secs += (tf2 - tf1).as_secs_f64();
 
         for &s in &n64.hw.ai_pcm_out {
             total_audio_samples += 1;
@@ -170,24 +180,44 @@ fn main() {
         }
 
         if f == 1 || f % 60 == 0 || f == frames {
-            let (w, h) = render_n64_rgba(&n64, &mut rgba);
+            let win_ms = if f > 1 {
+                win_start.elapsed().as_secs_f64() * 1000.0 / 60.0
+            } else {
+                0.0
+            };
+            if f >= 60 && win_ms > worst_60_ms {
+                worst_60_ms = win_ms;
+            }
+            win_start = Instant::now();
             let nb = non_black_pixels(&rgba);
             println!(
-                "frame {:4}: PC=0x{:08X} VI=0x{:06X} ({}x{}) disp={:6} gfx={} audT={} tris={:4} cmds={:4} nb={:6} aud={}Hz ({} nz)",
+                "frame {:4}: disp={:5} gfx={} tris={:4} cmds={:3} win={:5.2}ms ({:5.1}fps) | px(u={} t0={} tg={} trf={} fl={}) td={}/{}k hot=({:06X},{:08X},{:08X})",
                 f,
-                n64.pc,
-                n64.hw.vi_origin,
-                w,
-                h,
                 n64.dispatch_calls_last_frame,
                 n64.gfx_tasks_last_frame,
-                n64.aud_tasks_last_frame,
                 n64.rdp.tris_last_frame,
                 n64.rdp.cmds_last_frame,
-                nb,
-                n64.hw.ai_sample_rate,
-                nonzero_audio_samples
+                win_ms,
+                if win_ms > 0.01 { 1000.0 / win_ms } else { 0.0 },
+                n64.rdp.px_untex / 1000,
+                n64.rdp.px_tex0 / 1000,
+                n64.rdp.px_tri_gen / 1000,
+                n64.rdp.px_tr_fast / 1000,
+                n64.rdp.px_fill / 1000,
+                n64.rdp.prof_tile_decodes,
+                n64.rdp.prof_tile_texels / 1000,
+                n64.rdp.hot_gen_comb.0,
+                n64.rdp.hot_gen_comb.1,
+                n64.rdp.hot_gen_comb.2,
             );
+            n64.rdp.px_untex = 0;
+            n64.rdp.px_tex0 = 0;
+            n64.rdp.px_tri_gen = 0;
+            n64.rdp.px_tr_fast = 0;
+            n64.rdp.px_tr_gen = 0;
+            n64.rdp.px_fill = 0;
+            n64.rdp.prof_tile_decodes = 0;
+            n64.rdp.prof_tile_texels = 0;
             if let Some(d) = &shot_dir {
                 if nb > 100 && (f % 120 == 0 || f == frames) {
                     let p = d.join(format!("frame_{:04}.png", f));
@@ -197,12 +227,17 @@ fn main() {
         }
     }
     let dt = t0.elapsed().as_secs_f64();
+    let nf = n64.total_frames.max(1) as f64;
     println!(
-        "Done {} frames in {:.2}s ({:.2} ms/frame, {:.1} FPS), audio samples={} (nonzero={})",
+        "Done {} frames in {:.2}s ({:.2} ms/frame, {:.1} FPS | run_frame={:.2}ms video={:.2}ms worst60={:.2}ms/{:.1}fps), audio={} ({} nz)",
         n64.total_frames,
         dt,
-        (dt * 1000.0) / n64.total_frames.max(1) as f64,
+        (dt * 1000.0) / nf,
         n64.total_frames as f64 / dt.max(1e-6),
+        (run_frame_secs * 1000.0) / nf,
+        (video_secs * 1000.0) / nf,
+        worst_60_ms,
+        if worst_60_ms > 0.01 { 1000.0 / worst_60_ms } else { 0.0 },
         total_audio_samples,
         nonzero_audio_samples
     );

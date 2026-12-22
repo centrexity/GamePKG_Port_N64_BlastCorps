@@ -142,6 +142,20 @@ pub fn simd_u32x4_add(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     ]
 }
 #[inline]
+pub fn simd_u32x8_add(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    [
+        a[0].wrapping_add(b[0]), a[1].wrapping_add(b[1]), a[2].wrapping_add(b[2]), a[3].wrapping_add(b[3]),
+        a[4].wrapping_add(b[4]), a[5].wrapping_add(b[5]), a[6].wrapping_add(b[6]), a[7].wrapping_add(b[7]),
+    ]
+}
+#[inline]
+pub fn simd_u32x8_sub(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    [
+        a[0].wrapping_sub(b[0]), a[1].wrapping_sub(b[1]), a[2].wrapping_sub(b[2]), a[3].wrapping_sub(b[3]),
+        a[4].wrapping_sub(b[4]), a[5].wrapping_sub(b[5]), a[6].wrapping_sub(b[6]), a[7].wrapping_sub(b[7]),
+    ]
+}
+#[inline]
 pub fn simd_u32x8_and(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
     [a[0] & b[0], a[1] & b[1], a[2] & b[2], a[3] & b[3], a[4] & b[4], a[5] & b[5], a[6] & b[6], a[7] & b[7]]
 }

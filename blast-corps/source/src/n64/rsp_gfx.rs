@@ -21,6 +21,11 @@ pub struct RspVertex {
     pub cy: f32,
     pub cz: f32,
     pub cw: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub sz: f32,
+    pub inv_w: f32,
+    pub near_ok: bool,
     pub r: f32,
     pub g: f32,
     pub b: f32,
@@ -33,6 +38,7 @@ impl RspVertex {
     pub const fn new() -> RspVertex {
         RspVertex {
             cx: 0.0, cy: 0.0, cz: 0.0, cw: 1.0,
+            sx: 0.0, sy: 0.0, sz: 0.0, inv_w: 1.0, near_ok: false,
             r: 255.0, g: 255.0, b: 255.0, a: 255.0,
             s: 0.0, t: 0.0,
         }
@@ -566,11 +572,27 @@ impl RspGfx {
                 a = (ndc_z * self.fog_mul + self.fog_off).max(0.0).min(255.0);
             }
 
+            let near_ok = (clip[2] + clip[3]) >= 0.0 && clip[3] >= 0.01;
+            let (sx, sy, sz, inv_w) = if near_ok {
+                let iw = 1.0 / clip[3];
+                let px = self.vp_tx + (clip[0] * iw) * self.vp_sx;
+                let py = self.vp_ty - (clip[1] * iw) * self.vp_sy;
+                let pz = ((self.vp_tz + (clip[2] * iw) * self.vp_sz) * (1.0 / 1023.0)).max(0.0).min(1.0);
+                (px, py, pz, iw)
+            } else {
+                (0.0, 0.0, 0.0, 1.0)
+            };
+
             self.vbuf[dst] = RspVertex {
                 cx: clip[0],
                 cy: clip[1],
                 cz: clip[2],
                 cw: clip[3],
+                sx,
+                sy,
+                sz,
+                inv_w,
+                near_ok,
                 r,
                 g,
                 b,
@@ -595,6 +617,31 @@ impl RspGfx {
             || (a.cy > a.cw && b.cy > b.cw && c.cy > c.cw)
             || (a.cz > a.cw && b.cz > b.cw && c.cz > c.cw)
         {
+            return;
+        }
+
+        // Fast path: 98%+ of triangles are completely in front of the near plane!
+        // Skip polygon allocation/clipping and reuse pre-projected screen coords directly.
+        if a.near_ok && b.near_ok && c.near_ok {
+            let cull_front = (self.geometry_mode & GEO_CULL_FRONT) != 0;
+            let cull_back = (self.geometry_mode & GEO_CULL_BACK) != 0;
+            let cross = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
+            let culled = if cull_back && cull_front {
+                true
+            } else if cull_back {
+                cross >= 0.0
+            } else if cull_front {
+                cross <= 0.0
+            } else {
+                false
+            };
+            if !culled {
+                let z_en = (self.geometry_mode & GEO_ZBUFFER) != 0;
+                let s0 = ScreenVert { x: a.sx, y: a.sy, z: a.sz, inv_w: a.inv_w, r: a.r, g: a.g, b: a.b, a: a.a, s: a.s, t: a.t };
+                let s1 = ScreenVert { x: b.sx, y: b.sy, z: b.sz, inv_w: b.inv_w, r: b.r, g: b.g, b: b.b, a: b.a, s: b.s, t: b.t };
+                let s2 = ScreenVert { x: c.sx, y: c.sy, z: c.sz, inv_w: c.inv_w, r: c.r, g: c.g, b: c.b, a: c.a, s: c.s, t: c.t };
+                rdp.draw_triangle(&s0, &s1, &s2, self.tex_tile, self.tex_on, z_en, z_en, rdram);
+            }
             return;
         }
 
@@ -687,6 +734,7 @@ impl RspGfx {
 fn copy_vert(v: &RspVertex) -> RspVertex {
     RspVertex {
         cx: v.cx, cy: v.cy, cz: v.cz, cw: v.cw,
+        sx: v.sx, sy: v.sy, sz: v.sz, inv_w: v.inv_w, near_ok: v.near_ok,
         r: v.r, g: v.g, b: v.b, a: v.a,
         s: v.s, t: v.t,
     }
@@ -698,6 +746,7 @@ fn lerp_vert(a: &RspVertex, b: &RspVertex, t: f32) -> RspVertex {
         cy: a.cy * inv + b.cy * t,
         cz: a.cz * inv + b.cz * t,
         cw: a.cw * inv + b.cw * t,
+        sx: 0.0, sy: 0.0, sz: 0.0, inv_w: 1.0, near_ok: false,
         r: a.r * inv + b.r * t,
         g: a.g * inv + b.g * t,
         b: a.b * inv + b.b * t,
